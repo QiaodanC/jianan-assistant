@@ -24,7 +24,7 @@ export default function Home() {
           懂专业、守伦理、有温度的社工智能协作者。
         </p>
 
-        <a className="primary-action" href="#start" id="start">
+        <a className="primary-action" href="/organize">
           <span>开始智能整理访谈数据</span>
           <span className="action-arrow" aria-hidden="true">→</span>
         </a>
