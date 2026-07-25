@@ -196,14 +196,17 @@ export default function CaseArchive() {
           <p>当前为教学原型，页面中的社区、地址及个案信息均为完全虚构数据。</p>
         </div>
 
-        <a className="archive-home-link" href="/">← 返回首页</a>
+        <a className="archive-home-link" href="/">← 返回主界面</a>
       </aside>
 
       <section className="archive-main">
         <header className="archive-topbar">
-          <div>
-            <h1>个案中心</h1>
-            <p>已完成个案档案</p>
+          <div className="archive-title-group">
+            <a className="archive-top-home" href="/" aria-label="返回记案助手主界面">← 返回主界面</a>
+            <div>
+              <h1>个案中心</h1>
+              <p>已完成个案档案</p>
+            </div>
           </div>
           <label className="archive-search">
             <span aria-hidden="true">⌕</span>
