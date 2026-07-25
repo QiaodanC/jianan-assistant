@@ -30,7 +30,7 @@ export default function Home() {
         </a>
 
         <div className="quick-entry-grid" aria-label="其他服务入口">
-          <a className="quick-entry" id="case-center" href="#case-center">
+          <a className="quick-entry" id="case-center" href="/cases">
             <span className="quick-icon" aria-hidden="true">案</span>
             <span className="quick-copy">
               <strong>个案中心</strong>
