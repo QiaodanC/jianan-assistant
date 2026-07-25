@@ -243,16 +243,19 @@ export default function CaseArchive() {
             {items.map(({ item, index }) => {
               if (level === "communities") {
                 const folder = item as Community;
-                return <button className="folder-card" type="button" key={folder.name} onClick={() => openFolder(index)}><span className="folder-symbol">社</span><span><strong>{folder.name}</strong><small>{folder.buildings.length} 栋 · {countRooms(folder)} 户已结案</small></span><i aria-hidden="true">→</i></button>;
+                const buildingNames = folder.buildings.map((current) => current.name).join("、");
+                return <button className="folder-card" type="button" key={folder.name} onClick={() => openFolder(index)}><span className="folder-symbol">社</span><span><strong>{folder.name}</strong><small>包含：{buildingNames} · {countRooms(folder)} 户已结案</small></span><i aria-hidden="true">→</i></button>;
               }
               if (level === "buildings") {
                 const folder = item as Building;
                 const rooms = folder.units.reduce((sum, current) => sum + current.rooms.length, 0);
-                return <button className="folder-card" type="button" key={folder.name} onClick={() => openFolder(index)}><span className="folder-symbol">楼</span><span><strong>{folder.name}</strong><small>{folder.units.length} 个单元 · {rooms} 户档案</small></span><i aria-hidden="true">→</i></button>;
+                const unitNames = folder.units.map((current) => current.name).join("、");
+                return <button className="folder-card" type="button" key={folder.name} onClick={() => openFolder(index)}><span className="folder-symbol">楼</span><span><strong>{folder.name}</strong><small>包含：{unitNames} · {rooms} 户档案</small></span><i aria-hidden="true">→</i></button>;
               }
               if (level === "units") {
                 const folder = item as Unit;
-                return <button className="folder-card" type="button" key={folder.name} onClick={() => openFolder(index)}><span className="folder-symbol">单</span><span><strong>{folder.name}</strong><small>{folder.rooms.length} 个门牌号</small></span><i aria-hidden="true">→</i></button>;
+                const roomNames = folder.rooms.map((current) => current.name).join("、");
+                return <button className="folder-card" type="button" key={folder.name} onClick={() => openFolder(index)}><span className="folder-symbol">单</span><span><strong>{folder.name}</strong><small>包含：{roomNames}</small></span><i aria-hidden="true">→</i></button>;
               }
               if (level === "rooms") {
                 const folder = item as Room;
