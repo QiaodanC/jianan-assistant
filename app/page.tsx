@@ -5,9 +5,9 @@ export default function Home() {
       <div className="ambient ambient-right" aria-hidden="true" />
 
       <header className="site-header">
-        <a className="brand" href="#home" aria-label="同行首页">
-          <span className="brand-mark" aria-hidden="true">同</span>
-          <span className="brand-name">同行</span>
+        <a className="brand" href="#home" aria-label="记案助手首页">
+          <span className="brand-mark" aria-hidden="true">记</span>
+          <span className="brand-name">记案助手</span>
           <span className="brand-label">AI Co-pilot for Social Workers</span>
         </a>
       </header>
