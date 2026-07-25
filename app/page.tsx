@@ -39,7 +39,7 @@ export default function Home() {
             <span className="quick-arrow" aria-hidden="true">→</span>
           </a>
 
-          <a className="quick-entry" id="supervision" href="#supervision">
+          <a className="quick-entry" id="supervision" href="/supervision">
             <span className="quick-icon" aria-hidden="true">督</span>
             <span className="quick-copy">
               <strong>督导服务</strong>
