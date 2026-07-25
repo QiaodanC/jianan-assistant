@@ -29,6 +29,26 @@ export default function Home() {
           <span className="action-arrow" aria-hidden="true">→</span>
         </a>
 
+        <div className="quick-entry-grid" aria-label="其他服务入口">
+          <a className="quick-entry" id="case-center" href="#case-center">
+            <span className="quick-icon" aria-hidden="true">案</span>
+            <span className="quick-copy">
+              <strong>个案中心</strong>
+              <small>12 个进行中</small>
+            </span>
+            <span className="quick-arrow" aria-hidden="true">→</span>
+          </a>
+
+          <a className="quick-entry" id="supervision" href="#supervision">
+            <span className="quick-icon" aria-hidden="true">督</span>
+            <span className="quick-copy">
+              <strong>督导服务</strong>
+              <small>提供基于社工专业知识的问答服务</small>
+            </span>
+            <span className="quick-arrow" aria-hidden="true">→</span>
+          </a>
+        </div>
+
         <p className="social-proof">
           <span className="proof-dot" aria-hidden="true" />
           已经有 <strong>143</strong> 人使用 AI Co-pilot for Social Workers
