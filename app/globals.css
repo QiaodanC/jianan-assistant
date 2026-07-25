@@ -150,7 +150,7 @@ a {
 
 .primary-action {
   width: min(780px, 100%);
-  min-height: 66px;
+  min-height: 118px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1583,7 +1583,7 @@ a {
 
   .primary-action {
     width: 100%;
-    min-height: 62px;
+    min-height: 94px;
     gap: 16px;
     padding: 15px 18px 15px 24px;
     border-radius: 16px;
