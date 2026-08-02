@@ -1096,6 +1096,9 @@ a {
 }
 
 .draft-section-grid .ai-supervision-advice {
+  grid-column: 2;
+  grid-row: 4;
+  align-self: start;
   border-color: rgba(79, 104, 71, 0.3);
   background: linear-gradient(145deg, #edf3e7 0%, #f8f6ed 100%);
 }
@@ -3345,6 +3348,11 @@ a {
 
   .draft-section-grid {
     grid-template-columns: 1fr;
+  }
+
+  .draft-section-grid .ai-supervision-advice {
+    grid-column: auto;
+    grid-row: auto;
   }
 
   .draft-heading {
