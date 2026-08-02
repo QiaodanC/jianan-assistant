@@ -54,7 +54,8 @@ test("renders a functional local-document authorization flow", async () => {
   assert.equal(response.status, 200);
 
   const html = await response.text();
-  assert.match(html, /授权文件夹并查找/);
+  assert.match(html, /选择文档（支持多选）/);
+  assert.match(html, /选择整个文件夹/);
   assert.match(html, /只使用完全虚构/);
   assert.match(html, /Word（\.docx）/);
   assert.match(html, /把文件或文件夹拖到这里/);
@@ -69,6 +70,8 @@ test("renders a functional local-document authorization flow", async () => {
   assert.match(organizeSource, /本次检索来源/);
   assert.match(organizeSource, /标准化评估与风险提示/);
   assert.match(organizeSource, /访谈原文不是量表逐题作答/);
+  assert.match(organizeSource, /normalizeSearchText/);
+  assert.match(organizeSource, /已列出授权范围内/);
 });
 
 test("renders case archive navigation with clear empty-state labels", async () => {

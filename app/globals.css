@@ -586,6 +586,23 @@ a {
   color: var(--paper);
 }
 
+.ai-picker-actions {
+  margin-top: auto;
+  display: grid;
+  gap: 9px;
+}
+
+.ai-picker-actions .method-button {
+  margin-top: 0;
+}
+
+.folder-button {
+  min-height: 48px;
+  background: rgba(255, 253, 248, 0.68);
+  color: var(--grass-dark);
+  font-size: 12px;
+}
+
 .ai-query {
   margin-top: 28px;
 }

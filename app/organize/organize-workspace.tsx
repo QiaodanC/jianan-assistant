@@ -81,6 +81,12 @@ function extractSearchTerm(query: string) {
     .trim();
 }
 
+function normalizeSearchText(value: string) {
+  return value
+    .toLocaleLowerCase("zh-CN")
+    .replace(/[\s_\-—–·.。！!？?，,“”"'（）()【】\[\]\\/]+/g, "");
+}
+
 async function inflateRaw(data: Uint8Array) {
   if (typeof DecompressionStream === "undefined") {
     throw new Error("当前浏览器暂不支持读取Word文件，请使用最新版Chrome或Edge。");
@@ -197,6 +203,7 @@ function buildSupervisionQuestion(draft: RecordDraft) {
 export default function OrganizeWorkspace() {
   const router = useRouter();
   const directFileRef = useRef<HTMLInputElement>(null);
+  const documentSearchInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const [confirmedFictional, setConfirmedFictional] = useState(false);
@@ -301,6 +308,17 @@ export default function OrganizeWorkspace() {
     folderInputRef.current?.click();
   }
 
+  function openDocumentSearchPicker() {
+    if (!ensureFictionalDataConfirmed()) return;
+    if (!query.trim()) {
+      setError("请先输入要查找的文档或文件夹名称。");
+      return;
+    }
+    setError("");
+    setStatus("请选择一个或多个允许记案助手读取的教学文档");
+    documentSearchInputRef.current?.click();
+  }
+
   function handleDirectFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -311,24 +329,34 @@ export default function OrganizeWorkspace() {
     const files = Array.from(event.target.files ?? []) as LocalFile[];
     event.target.value = "";
     const supported = files.filter((file) => supportedFilePattern.test(file.name));
-    const term = extractSearchTerm(query).toLocaleLowerCase("zh-CN");
-    const matched = supported.filter((file) =>
-      getLocalPath(file).toLocaleLowerCase("zh-CN").includes(term),
-    );
-
-    setFoundFiles(matched);
-    if (matched.length === 0) {
+    if (supported.length === 0) {
+      setFoundFiles([]);
       setStatus("");
-      setError(
-        supported.length === 0
-          ? "这个文件夹中没有可读取的 Word、TXT 或 Markdown 文档。"
-          : `没有找到名称包含“${extractSearchTerm(query)}”的文档，请修改名称后重试。`,
-      );
+      setError("没有找到可读取的 Word、TXT 或 Markdown 文档。");
       return;
     }
 
+    if (supported.length === 1) {
+      setFoundFiles([]);
+      void organizeFile(supported[0]);
+      return;
+    }
+
+    const extractedTerm = extractSearchTerm(query);
+    const term = normalizeSearchText(extractedTerm);
+    const matched = supported.filter((file) =>
+      normalizeSearchText(getLocalPath(file)).includes(term),
+    );
+
+    const visibleFiles = matched.length > 0 ? matched : supported;
+
+    setFoundFiles(visibleFiles);
     setError("");
-    setStatus(`已在授权文件夹中找到 ${matched.length} 份文档，请选择要整理的一份`);
+    setStatus(
+      matched.length > 0
+        ? `已在授权内容中找到 ${matched.length} 份匹配文档，请选择要整理的一份`
+        : `没有精确匹配“${extractedTerm}”，已列出授权范围内 ${supported.length} 份可读取文档`,
+    );
   }
 
   function handleDragEnter(event: DragEvent<HTMLElement>) {
@@ -503,11 +531,17 @@ export default function OrganizeWorkspace() {
                 placeholder="例如：我想整理“记案助手_5份标准演示案例”中的文档。"
               />
             </div>
-            <input ref={folderInputRef} className="file-input" type="file" multiple onChange={handleFolderSelection} />
-            <button className="method-button dark-button" type="button" onClick={openFolderPicker} disabled={isProcessing}>
-              <span>授权文件夹并查找</span><span aria-hidden="true">→</span>
-            </button>
-            <p className="permission-note"><span aria-hidden="true">○</span>仅访问你在系统窗口中主动选择的文件夹</p>
+            <input ref={documentSearchInputRef} className="file-input" type="file" multiple accept=".docx,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown" onChange={handleFolderSelection} />
+            <input ref={folderInputRef} className="file-input" type="file" multiple accept=".docx,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown" onChange={handleFolderSelection} />
+            <div className="ai-picker-actions">
+              <button className="method-button dark-button" type="button" onClick={openDocumentSearchPicker} disabled={isProcessing}>
+                <span>选择文档（支持多选）</span><span aria-hidden="true">＋</span>
+              </button>
+              <button className="method-button folder-button" type="button" onClick={openFolderPicker} disabled={isProcessing}>
+                <span>选择整个文件夹</span><span aria-hidden="true">→</span>
+              </button>
+            </div>
+            <p className="permission-note"><span aria-hidden="true">○</span>文件夹选择不可用时，请改用“选择文档”；只读取你主动选择的内容</p>
           </article>
         </div>
 
