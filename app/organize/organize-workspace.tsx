@@ -8,6 +8,19 @@ import type { RecordDraft, SupervisionAdvice } from "@/lib/records/types";
 
 type LocalFile = File & { webkitRelativePath?: string; dropPath?: string };
 
+type ProcessingPhase = "reading" | "organizing" | "supervising";
+
+type BatchItemStatus = "pending" | ProcessingPhase | "completed" | "failed";
+
+type BatchItem = {
+  id: string;
+  file: LocalFile;
+  status: BatchItemStatus;
+  draft?: RecordDraft;
+  error?: string;
+  supervisionError?: string;
+};
+
 type DroppedEntry = {
   isFile: boolean;
   isDirectory: boolean;
@@ -25,6 +38,10 @@ const supportedFilePattern = /\.(docx|txt|md)$/i;
 
 function getLocalPath(file: LocalFile) {
   return file.webkitRelativePath || file.dropPath || file.name;
+}
+
+function getFileId(file: LocalFile) {
+  return `${getLocalPath(file)}::${file.size}::${file.lastModified}`;
 }
 
 async function readDirectoryEntries(entry: DroppedEntry) {
@@ -200,15 +217,70 @@ function buildSupervisionQuestion(draft: RecordDraft) {
 待核实事项：${draft.itemsToVerify.join("；") || "无"}`.slice(0, 3900);
 }
 
+async function createRecordDraft(
+  file: LocalFile,
+  onPhase: (phase: ProcessingPhase) => void,
+) {
+  onPhase("reading");
+  const interviewText = (await readInterviewFile(file)).trim();
+  if (interviewText.length < 30) throw new Error("文档中的可读取文字太少，暂时无法整理。");
+  if (interviewText.length > 30_000) {
+    throw new Error("文档超过3万字，请先拆分为较短的访谈记录再整理。");
+  }
+
+  onPhase("organizing");
+  const response = await fetch("/api/records/organize", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileName: file.name, interviewText }),
+  });
+  const payload = (await response.json()) as { draft?: RecordDraft; error?: string };
+  if (!response.ok || !payload.draft) {
+    throw new Error(payload.error ?? "AI暂时无法整理这份文档。");
+  }
+
+  let completedDraft = payload.draft;
+  let supervisionError = "";
+  onPhase("supervising");
+  try {
+    const supervisionResponse = await fetch("/api/rag/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: buildSupervisionQuestion(payload.draft) }),
+    });
+    const supervisionPayload = (await supervisionResponse.json()) as SupervisionAdvice & { error?: string };
+    if (!supervisionResponse.ok || !supervisionPayload.answer) {
+      throw new Error(supervisionPayload.error ?? "知识库暂时无法生成督导建议。");
+    }
+    const supervisionAdvice: SupervisionAdvice = {
+      answer: supervisionPayload.answer,
+      note: supervisionPayload.note,
+      sources: supervisionPayload.sources ?? [],
+      mode: supervisionPayload.mode,
+      provider: supervisionPayload.provider,
+      highRisk: Boolean(supervisionPayload.highRisk),
+      generatedAt: new Date().toISOString(),
+    };
+    completedDraft = { ...payload.draft, supervisionAdvice };
+  } catch (caught) {
+    supervisionError = caught instanceof Error ? caught.message : "知识库暂时无法生成督导建议。";
+  }
+
+  return { draft: completedDraft, supervisionError };
+}
+
 export default function OrganizeWorkspace() {
   const router = useRouter();
   const directFileRef = useRef<HTMLInputElement>(null);
   const documentSearchInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const draftSectionRef = useRef<HTMLElement>(null);
   const dragDepthRef = useRef(0);
   const [confirmedFictional, setConfirmedFictional] = useState(false);
   const [query, setQuery] = useState("");
   const [foundFiles, setFoundFiles] = useState<LocalFile[]>([]);
+  const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+  const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
@@ -238,58 +310,119 @@ export default function OrganizeWorkspace() {
     setSupervisionError("");
 
     try {
-      const interviewText = (await readInterviewFile(file)).trim();
-      if (interviewText.length < 30) throw new Error("文档中的可读取文字太少，暂时无法整理。");
-      if (interviewText.length > 30_000) {
-        throw new Error("文档超过3万字，请先拆分为较短的访谈记录再整理。");
-      }
-
-      setStatus("已读取文档，正在由AI生成结构化草稿");
-      const response = await fetch("/api/records/organize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileName: file.name, interviewText }),
+      const result = await createRecordDraft(file as LocalFile, (phase) => {
+        setIsLoadingSupervision(phase === "supervising");
+        setStatus(
+          phase === "reading"
+            ? `正在读取“${file.name}”`
+            : phase === "organizing"
+              ? "已读取文档，正在由AI生成结构化草稿"
+              : "个案记录已整理，正在从RAG知识库检索督导资料",
+        );
       });
-      const payload = (await response.json()) as { draft?: RecordDraft; error?: string };
-      if (!response.ok || !payload.draft) throw new Error(payload.error ?? "AI暂时无法整理这份文档。");
-
-      setDraft(payload.draft);
+      setDraft(result.draft);
       setDraftFileName(file.name);
-      setStatus("个案记录已整理，正在从RAG知识库检索督导资料");
-
-      setIsLoadingSupervision(true);
-      try {
-        const supervisionResponse = await fetch("/api/rag/query", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: buildSupervisionQuestion(payload.draft) }),
-        });
-        const supervisionPayload = (await supervisionResponse.json()) as SupervisionAdvice & { error?: string };
-        if (!supervisionResponse.ok || !supervisionPayload.answer) {
-          throw new Error(supervisionPayload.error ?? "知识库暂时无法生成督导建议。");
-        }
-        const supervisionAdvice: SupervisionAdvice = {
-          answer: supervisionPayload.answer,
-          note: supervisionPayload.note,
-          sources: supervisionPayload.sources ?? [],
-          mode: supervisionPayload.mode,
-          provider: supervisionPayload.provider,
-          highRisk: Boolean(supervisionPayload.highRisk),
-          generatedAt: new Date().toISOString(),
-        };
-        setDraft((current) => current ? { ...current, supervisionAdvice } : current);
-      } catch (supervisionCaught) {
-        setSupervisionError(supervisionCaught instanceof Error ? supervisionCaught.message : "知识库暂时无法生成督导建议。");
-      } finally {
-        setIsLoadingSupervision(false);
-      }
+      setSupervisionError(result.supervisionError);
       setStatus("整理完成：请由社工逐项核对后再使用");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "文档整理失败，请稍后再试。");
       setStatus("");
     } finally {
+      setIsLoadingSupervision(false);
       setIsProcessing(false);
     }
+  }
+
+  function prepareBatch(files: LocalFile[], nextStatus: string) {
+    setFoundFiles(files);
+    setSelectedFileIds(files.slice(0, 10).map(getFileId));
+    setBatchItems([]);
+    setDraft(null);
+    setDraftFileName("");
+    setSupervisionError("");
+    setError("");
+    setStatus(
+      files.length > 10
+        ? `${nextStatus}；为保证稳定，本批已默认选择前10份`
+        : nextStatus,
+    );
+  }
+
+  function toggleFileSelection(file: LocalFile) {
+    const id = getFileId(file);
+    setSelectedFileIds((current) => {
+      if (current.includes(id)) return current.filter((currentId) => currentId !== id);
+      if (current.length >= 10) {
+        setError("每批最多整理10份文档，请先取消一份再选择。");
+        return current;
+      }
+      setError("");
+      return [...current, id];
+    });
+  }
+
+  function updateBatchItem(id: string, update: Partial<BatchItem>) {
+    setBatchItems((current) => current.map((item) => item.id === id ? { ...item, ...update } : item));
+  }
+
+  async function processBatch(files: LocalFile[], preserveExisting = false) {
+    if (!ensureFictionalDataConfirmed() || files.length === 0) return;
+    setError("");
+    setDraft(null);
+    setDraftFileName("");
+    setSupervisionError("");
+    setIsProcessing(true);
+
+    if (!preserveExisting) {
+      setBatchItems(files.map((file) => ({ id: getFileId(file), file, status: "pending" })));
+    }
+
+    let completedCount = 0;
+    let failedCount = 0;
+    for (const [index, file] of files.entries()) {
+      const id = getFileId(file);
+      setStatus(`正在批量整理 ${index + 1}/${files.length}：“${file.name}”`);
+      updateBatchItem(id, { status: "reading", error: "", supervisionError: "" });
+      try {
+        const result = await createRecordDraft(file, (phase) => updateBatchItem(id, { status: phase }));
+        updateBatchItem(id, {
+          status: "completed",
+          draft: result.draft,
+          supervisionError: result.supervisionError,
+        });
+        completedCount += 1;
+      } catch (caught) {
+        updateBatchItem(id, {
+          status: "failed",
+          error: caught instanceof Error ? caught.message : "文档整理失败，请稍后重试。",
+        });
+        failedCount += 1;
+      }
+    }
+
+    setIsProcessing(false);
+    setStatus(
+      failedCount > 0
+        ? `批量整理完成：${completedCount}份成功，${failedCount}份失败；失败项目可单独重试`
+        : `批量整理完成：${completedCount}份草稿等待社工逐份审核`,
+    );
+  }
+
+  function organizeSelectedFiles() {
+    const files = foundFiles.filter((file) => selectedFileIds.includes(getFileId(file)));
+    void processBatch(files);
+  }
+
+  function retryBatchItem(item: BatchItem) {
+    void processBatch([item.file], true);
+  }
+
+  function reviewBatchItem(item: BatchItem) {
+    if (!item.draft) return;
+    setDraft(item.draft);
+    setDraftFileName(item.file.name);
+    setSupervisionError(item.supervisionError ?? "");
+    window.setTimeout(() => draftSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   }
 
   function openDirectFilePicker() {
@@ -350,11 +483,10 @@ export default function OrganizeWorkspace() {
 
     const visibleFiles = matched.length > 0 ? matched : supported;
 
-    setFoundFiles(visibleFiles);
-    setError("");
-    setStatus(
+    prepareBatch(
+      visibleFiles,
       matched.length > 0
-        ? `已在授权内容中找到 ${matched.length} 份匹配文档，请选择要整理的一份`
+        ? `已在授权内容中找到 ${matched.length} 份匹配文档，可勾选后批量整理`
         : `没有精确匹配“${extractedTerm}”，已列出授权范围内 ${supported.length} 份可读取文档`,
     );
   }
@@ -398,9 +530,7 @@ export default function OrganizeWorkspace() {
         return;
       }
 
-      setDraft(null);
-      setFoundFiles(supported);
-      setStatus(`已从拖入内容中找到 ${supported.length} 份文档，请选择要整理的一份`);
+      prepareBatch(supported, `已从拖入内容中找到 ${supported.length} 份文档，可勾选后批量整理`);
     } catch (caught) {
       setStatus("");
       setError(caught instanceof Error ? caught.message : "无法读取拖入的内容，请改用选择文件按钮。");
@@ -554,21 +684,78 @@ export default function OrganizeWorkspace() {
 
         {foundFiles.length > 0 && (
           <section className="found-documents" aria-labelledby="found-title">
-            <div><p className="eyebrow">已获授权</p><h2 id="found-title">选择一份文档开始整理</h2></div>
-            <div className="found-document-list">
-              {foundFiles.map((file) => (
-                <button type="button" key={getLocalPath(file)} onClick={() => void organizeFile(file)} disabled={isProcessing}>
-                  <span aria-hidden="true">文</span>
-                  <span><strong>{file.name}</strong><small>{getLocalPath(file)}</small></span>
-                  <b aria-hidden="true">整理 →</b>
+            <div className="batch-heading">
+              <div>
+                <p className="eyebrow">已获授权 · 批量整理</p>
+                <h2 id="found-title">已选择 {selectedFileIds.length} / {foundFiles.length} 份文档</h2>
+                <p>每份文件独立生成草稿，不会自动合并或保存；每批最多10份。</p>
+              </div>
+              <div className="batch-controls">
+                <button
+                  className="batch-select-button"
+                  type="button"
+                  onClick={() => setSelectedFileIds(foundFiles.slice(0, 10).map(getFileId))}
+                  disabled={isProcessing}
+                >
+                  {foundFiles.length > 10 ? "选择前10份" : "全选"}
                 </button>
-              ))}
+                <button className="batch-select-button" type="button" onClick={() => setSelectedFileIds([])} disabled={isProcessing}>取消全选</button>
+                <button className="batch-run-button" type="button" onClick={organizeSelectedFiles} disabled={isProcessing || selectedFileIds.length === 0}>
+                  {isProcessing ? "正在批量整理…" : `批量整理 ${selectedFileIds.length} 份文档`}
+                </button>
+              </div>
+            </div>
+            {batchItems.length > 0 && (
+              <div className="batch-progress" aria-live="polite">
+                <span style={{ width: `${Math.round((batchItems.filter((item) => item.status === "completed" || item.status === "failed").length / batchItems.length) * 100)}%` }} />
+                <p>
+                  已完成 {batchItems.filter((item) => item.status === "completed").length} / {batchItems.length}
+                  {batchItems.some((item) => item.status === "failed") && ` · 失败 ${batchItems.filter((item) => item.status === "failed").length}`}
+                </p>
+              </div>
+            )}
+            <div className="found-document-list">
+              {foundFiles.map((file) => {
+                const id = getFileId(file);
+                const item = batchItems.find((candidate) => candidate.id === id);
+                const statusLabel = item?.status === "reading"
+                  ? "正在读取"
+                  : item?.status === "organizing"
+                    ? "AI整理中"
+                    : item?.status === "supervising"
+                      ? "RAG检索中"
+                      : item?.status === "completed"
+                        ? "已完成 · 待审核"
+                        : item?.status === "failed"
+                          ? "整理失败"
+                          : "等待整理";
+                return (
+                  <div className={`batch-document-row ${item?.status ?? "pending"}`} key={id}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={selectedFileIds.includes(id)}
+                        onChange={() => toggleFileSelection(file)}
+                        disabled={isProcessing}
+                        aria-label={`选择 ${file.name}`}
+                      />
+                      <span className="document-symbol" aria-hidden="true">文</span>
+                      <span className="document-details"><strong>{file.name}</strong><small>{getLocalPath(file)}</small>{item?.error && <em>{item.error}</em>}{item?.supervisionError && <em>督导建议暂不可用：{item.supervisionError}</em>}</span>
+                    </label>
+                    <div className="batch-row-action">
+                      <b>{statusLabel}</b>
+                      {item?.status === "completed" && <button type="button" onClick={() => reviewBatchItem(item)}>查看并审核 →</button>}
+                      {item?.status === "failed" && <button type="button" onClick={() => retryBatchItem(item)} disabled={isProcessing}>重试</button>}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}
 
         {draft && (
-          <section className="record-draft" aria-labelledby="draft-title">
+          <section ref={draftSectionRef} className="record-draft" aria-labelledby="draft-title">
             <div className="draft-heading">
               <div><p className="eyebrow">AI草稿 · 尚未确认</p><h2 id="draft-title">{draft.caseTitle}</h2><p>来源文件：{draftFileName}</p></div>
               <div className="draft-actions">

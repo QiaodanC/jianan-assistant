@@ -72,6 +72,12 @@ test("renders a functional local-document authorization flow", async () => {
   assert.match(organizeSource, /访谈原文不是量表逐题作答/);
   assert.match(organizeSource, /normalizeSearchText/);
   assert.match(organizeSource, /已列出授权范围内/);
+  assert.match(organizeSource, /批量整理/);
+  assert.match(organizeSource, /每批最多10份/);
+  assert.match(organizeSource, /正在批量整理/);
+  assert.match(organizeSource, /查看并审核/);
+  assert.match(organizeSource, /失败项目可单独重试/);
+  assert.match(organizeSource, /for \(const \[index, file\] of files\.entries\(\)\)/);
 });
 
 test("renders case archive navigation with clear empty-state labels", async () => {
