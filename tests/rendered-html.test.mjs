@@ -1,21 +1,17 @@
 import assert from "node:assert/strict";
-import { access, readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const developmentPreviewMeta =
-  /<meta(?=[^>]*\bname=["']codex-preview["'])(?=[^>]*\bcontent=["']development["'])[^>]*>/i;
-const templateRoot = new URL("../", import.meta.url);
-const previewRoot = new URL("../app/_sites-preview/", import.meta.url);
+const workerUrl = new URL("../dist/server/index.js", import.meta.url);
+workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
+const { default: worker } = await import(workerUrl.href);
+const caseArchiveSource = await readFile(new URL("../app/cases/case-archive.tsx", import.meta.url), "utf8");
+const accountShellSource = await readFile(new URL("../app/account/account-shell.tsx", import.meta.url), "utf8");
+const organizeSource = await readFile(new URL("../app/organize/organize-workspace.tsx", import.meta.url), "utf8");
 
-async function render() {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
-
+function fetchFromSite(pathname, init = {}) {
   return worker.fetch(
-    new Request("http://localhost/", {
-      headers: { accept: "text/html" },
-    }),
+    new Request(`http://localhost${pathname}`, init),
     {
       ASSETS: {
         fetch: async () => new Response("Not found", { status: 404 }),
@@ -28,64 +24,171 @@ async function render() {
   );
 }
 
-test("server-renders the starter loading skeleton", async () => {
-  const response = await render();
+test("renders the 记案助手 entry page", async () => {
+  const response = await fetchFromSite("/");
   assert.equal(response.status, 200);
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, developmentPreviewMeta);
-  assert.match(html, /<title>Your site is taking shape<\/title>/i);
-  assert.match(html, /Building your site/);
-  assert.match(html, /Your site is taking shape/);
-  assert.match(
-    html,
-    /Your first version will appear here automatically when it’s ready\./,
-  );
-  assert.doesNotMatch(html, /Codex/);
-  assert.match(html, /react-loading-skeleton/);
-  assert.match(html, /role="status"/);
+  assert.match(html, /<title>记案助手｜社工智能协作者<\/title>/);
+  assert.match(html, /从访谈记录到持续跟进/);
+  assert.match(html, /督导服务/);
+  assert.doesNotMatch(html, /codex-preview|Your site is taking shape/i);
 });
 
-test("keeps the loading skeleton scoped and disposable", async () => {
-  const [preview, css, page, layout, packageJson, files] = await Promise.all([
-    readFile(new URL("SkeletonPreview.tsx", previewRoot), "utf8"),
-    readFile(new URL("preview.css", previewRoot), "utf8"),
-    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../app/layout.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../package.json", import.meta.url), "utf8"),
-    readdir(previewRoot),
-  ]);
+test("renders the supervision interface", async () => {
+  const response = await fetchFromSite("/supervision");
+  assert.equal(response.status, 200);
 
-  assert.deepEqual(files.sort(), ["SkeletonPreview.tsx", "preview.css"]);
-  assert.match(preview, /from "react-loading-skeleton"/);
-  assert.match(preview, /baseColor="#eceae7"/);
-  assert.match(preview, /highlightColor="#f9f8f6"/);
-  assert.match(preview, /duration=\{2\.8\}/);
-  assert.match(preview, /sites-skeleton-search-placeholder/);
-  assert.match(packageJson, /"react-loading-skeleton": "3\.5\.0"/);
+  const html = await response.text();
+  assert.match(html, /AI 督导/);
+  assert.match(html, /正在检查知识库/);
+  assert.match(html, /只使用虚构数据/);
+  assert.match(html, /不要输入真实个案信息/);
+  assert.match(html, /新建督导对话/);
+  assert.match(html, /督导对话内容，可上下滚动/);
+});
 
-  const shellIndex = preview.indexOf('className="sites-skeleton-shell"');
-  const statusIndex = preview.indexOf('className="sites-skeleton-status"');
-  assert.ok(shellIndex >= 0 && statusIndex > shellIndex);
-  assert.match(css, /position:\s*fixed/);
-  assert.match(css, /inset:\s*0/);
-  assert.match(css, /opacity:\s*0\.52/);
-  assert.match(css, /prefers-reduced-motion:\s*reduce/);
-  assert.doesNotMatch(css, /#020617|canvas|pets|progress/i);
-  assert.doesNotMatch(
-    preview,
-    /loading-spinner|status-mark|status-progress|canvas|cookie|random/i,
-  );
+test("renders a functional local-document authorization flow", async () => {
+  const response = await fetchFromSite("/organize");
+  assert.equal(response.status, 200);
 
-  assert.match(page, /export const metadata:\s*Metadata/);
-  assert.match(page, /"codex-preview": "development"/);
-  assert.match(page, /<SkeletonPreview \/>/);
-  assert.match(layout, /title:\s*"Starter Project"/);
-  assert.doesNotMatch(layout, /codex-preview|_sites-preview|themeColor|\bViewport\b/);
-  assert.doesNotMatch(css, /(^|\s)(html|body)\s*\{/m);
+  const html = await response.text();
+  assert.match(html, /授权文件夹并查找/);
+  assert.match(html, /只使用完全虚构/);
+  assert.match(html, /Word（\.docx）/);
+  assert.match(html, /把文件或文件夹拖到这里/);
+  assert.match(html, /文件夹会先列出可用文档/);
+  assert.doesNotMatch(html, /支持 Word \/ PDF \/ MP4 格式/);
+  assert.match(organizeSource, /保存个案记录/);
+  assert.match(organizeSource, /\/cases\?save=1/);
+  assert.match(organizeSource, /下载Word草稿/);
+  assert.match(organizeSource, /AI督导建议/);
+  assert.match(organizeSource, /仅供参考/);
+  assert.match(organizeSource, /\/api\/rag\/query/);
+  assert.match(organizeSource, /本次检索来源/);
+  assert.match(organizeSource, /标准化评估与风险提示/);
+  assert.match(organizeSource, /访谈原文不是量表逐题作答/);
+});
 
-  await assert.rejects(
-    access(new URL("public/_sites-preview", templateRoot)),
-  );
+test("renders case archive navigation with clear empty-state labels", async () => {
+  const response = await fetchFromSite("/cases");
+  assert.equal(response.status, 200);
+
+  const html = await response.text();
+  assert.match(html, /最近查看/);
+  assert.match(html, /已结案/);
+  assert.match(caseArchiveSource, /最近无查看内容/);
+  assert.match(caseArchiveSource, /保存到原有个案/);
+  assert.match(caseArchiveSource, /新建新的个案/);
+  assert.match(caseArchiveSource, /社区 → 楼栋 → 单元 → 室号 → 个案名字/);
+  assert.match(caseArchiveSource, /同一室号可以建立多个个案/);
+  assert.match(caseArchiveSource, /示例/);
+  assert.match(caseArchiveSource, /标记为已结案/);
+  assert.match(caseArchiveSource, /取消已结案/);
+  assert.match(caseArchiveSource, /确认整案结案/);
+});
+
+test("downloads an editable Word case record with assessment analysis", async () => {
+  const response = await fetchFromSite("/api/records/download", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      sourceFile: "完全虚构访谈.docx",
+      draft: {
+        caseTitle: "独居长者生活支持个案",
+        interviewSummary: "完全虚构的教学摘要。",
+        clientStatements: ["膝盖疼，最近减少外出。"],
+        socialWorkerObservations: ["步速较慢。"],
+        needs: ["核实跌倒风险。"],
+        strengthsResources: ["邻居可协助。"],
+        actionsTaken: ["已说明教学用途。"],
+        nextPlan: ["安排家访。"],
+        itemsToVerify: ["药物名称。"],
+        riskReviewRequired: true,
+        riskAssessment: {
+          catalogName: "记案助手_确定可用标准化评估量表清单",
+          catalogVerifiedOn: "2026-07-30",
+          status: "human_review_required",
+          summary: "识别到需要社工核实的行动能力线索。",
+          indicators: [{ id: "falls", domain: "跌倒", title: "行动能力线索", evidence: "步速较慢", reason: "需进一步核实", priority: "priority", action: "现场评估" }],
+          suggestedAssessments: [{ scaleId: "O11", name: "计时起立行走测试", abbreviation: "TUG", population: "老年人", domain: "跌倒与身体功能", reason: "辅助核实", administration: "现场施测", aiBoundary: "人工监护", localization: "中国阈值需核验", officialUrl: "https://www.cdc.gov/steadi/hcp/clinical-resources/index.html" }],
+          nonScalePrompts: ["核实用药。"],
+          limitations: ["不生成诊断。"],
+        },
+      },
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type") ?? "", /wordprocessingml\.document/);
+  assert.match(response.headers.get("content-disposition") ?? "", /\.docx/i);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  assert.deepEqual(Array.from(bytes.slice(0, 2)), [0x50, 0x4b]);
+  const packageText = new TextDecoder().decode(bytes);
+  assert.match(packageText, /AI个案记录与分析报告/);
+  assert.match(packageText, /TUG/);
+  assert.match(packageText, /待社会工作者核对确认/);
+});
+
+test("provides a browser-local teaching account and global user settings", async () => {
+  const response = await fetchFromSite("/");
+  assert.equal(response.status, 200);
+
+  const html = await response.text();
+  assert.match(html, /正在准备记案助手/);
+  assert.match(accountShellSource, /创建教学账号/);
+  assert.match(accountShellSource, /登录教学账号/);
+  assert.match(accountShellSource, /PBKDF2/);
+  assert.match(accountShellSource, /iterations: 120_000/);
+  assert.match(accountShellSource, /个人信息/);
+  assert.match(accountShellSource, /账号与密码/);
+  assert.match(accountShellSource, /切换语言/);
+  assert.match(accountShellSource, /字体大小/);
+  assert.match(accountShellSource, /界面风格/);
+  assert.match(accountShellSource, /仅保存在当前浏览器/);
+  assert.match(accountShellSource, /打开用户设置/);
+});
+
+test("does not pretend record organization is available without DeepSeek", async () => {
+  const response = await fetchFromSite("/api/records/organize", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      fileName: "完全虚构访谈.docx",
+      interviewText: "这是一段完全虚构的教学访谈。服务对象表示最近生活安排较混乱，希望获得社区资源信息。社工说明后续将核实可用资源。",
+    }),
+  });
+  assert.equal(response.status, 503);
+  const payload = await response.json();
+  assert.match(payload.error, /尚未连接/);
+});
+
+test("reports a ready local vector store when DeepSeek credentials are absent", async () => {
+  const response = await fetchFromSite("/api/rag/status");
+  assert.equal(response.status, 200);
+
+  const payload = await response.json();
+  assert.equal(payload.mode, "local_retrieval");
+  assert.equal(payload.label, "本地向量库已就绪");
+  assert.equal(payload.sourceCount, 18);
+  assert.ok(payload.chunkCount >= 18);
+  assert.equal(payload.verifiedOn, "2026-07-30");
+  assert.equal(payload.provider, "deepseek");
+  assert.equal(payload.deepSeekConfigured, false);
+});
+
+test("returns safe local retrieval without pretending DeepSeek answered", async () => {
+  const response = await fetchFromSite("/api/rag/query", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question: "服务对象在访谈中一直沉默，我应该怎么回应？" }),
+  });
+  assert.equal(response.status, 200);
+
+  const payload = await response.json();
+  assert.equal(payload.mode, "local_retrieval");
+  assert.match(payload.answer, /本地向量检索已经完成/);
+  assert.match(payload.answer, /尚未配置DeepSeek API/);
+  assert.ok(payload.sources.length >= 1);
+  assert.ok(payload.sources.some((source) => source.id === "DEMO-002"));
 });

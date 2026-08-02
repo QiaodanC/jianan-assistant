@@ -1,0 +1,628 @@
+"use client";
+
+import { ChangeEvent, DragEvent, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { stageCaseRecordForSaving } from "@/lib/records/client-case-storage";
+import type { RecordDraft, SupervisionAdvice } from "@/lib/records/types";
+
+type LocalFile = File & { webkitRelativePath?: string; dropPath?: string };
+
+type DroppedEntry = {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (success: (file: File) => void, failure?: (error: DOMException) => void) => void;
+  createReader?: () => {
+    readEntries: (
+      success: (entries: DroppedEntry[]) => void,
+      failure?: (error: DOMException) => void,
+    ) => void;
+  };
+};
+
+const supportedFilePattern = /\.(docx|txt|md)$/i;
+
+function getLocalPath(file: LocalFile) {
+  return file.webkitRelativePath || file.dropPath || file.name;
+}
+
+async function readDirectoryEntries(entry: DroppedEntry) {
+  const reader = entry.createReader?.();
+  if (!reader) return [];
+  const entries: DroppedEntry[] = [];
+
+  while (true) {
+    const batch = await new Promise<DroppedEntry[]>((resolve, reject) =>
+      reader.readEntries(resolve, reject),
+    );
+    if (batch.length === 0) return entries;
+    entries.push(...batch);
+  }
+}
+
+async function filesFromDroppedEntry(entry: DroppedEntry, parentPath = ""): Promise<LocalFile[]> {
+  const entryPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+  if (entry.isFile && entry.file) {
+    const file = await new Promise<File>((resolve, reject) => entry.file?.(resolve, reject));
+    return [Object.assign(file, { dropPath: entryPath }) as LocalFile];
+  }
+  if (!entry.isDirectory) return [];
+
+  const children = await readDirectoryEntries(entry);
+  const nested = await Promise.all(children.map((child) => filesFromDroppedEntry(child, entryPath)));
+  return nested.flat();
+}
+
+async function collectDroppedFiles(dataTransfer: DataTransfer) {
+  const entries = Array.from(dataTransfer.items)
+    .map((item) => {
+      const withEntry = item as DataTransferItem & { webkitGetAsEntry?: () => unknown };
+      return (withEntry.webkitGetAsEntry?.() ?? null) as DroppedEntry | null;
+    })
+    .filter((entry): entry is DroppedEntry => Boolean(entry));
+
+  if (entries.length > 0) {
+    const nested = await Promise.all(entries.map((entry) => filesFromDroppedEntry(entry)));
+    return nested.flat();
+  }
+
+  return Array.from(dataTransfer.files) as LocalFile[];
+}
+
+function extractSearchTerm(query: string) {
+  const quoted = query.match(/[“\"]([^”\"]+)[”\"]/);
+  if (quoted?.[1]) return quoted[1].trim();
+
+  return query
+    .replace(/^(hi|你好)[，,：:\s]*/i, "")
+    .replace(/我想要你|请你|帮我|智能整理|整理|查找|文档名(?:称)?是|文件夹名(?:称)?是/g, " ")
+    .replace(/[。！!？?]/g, " ")
+    .trim();
+}
+
+async function inflateRaw(data: Uint8Array) {
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("当前浏览器暂不支持读取Word文件，请使用最新版Chrome或Edge。");
+  }
+
+  const arrayBuffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+  const stream = new Blob([arrayBuffer]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function findEndOfCentralDirectory(bytes: Uint8Array) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const lowerBound = Math.max(0, bytes.length - 65_557);
+  for (let offset = bytes.length - 22; offset >= lowerBound; offset -= 1) {
+    if (view.getUint32(offset, true) === 0x06054b50) return offset;
+  }
+  return -1;
+}
+
+async function readZipEntry(bytes: Uint8Array, wantedName: string) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const eocdOffset = findEndOfCentralDirectory(bytes);
+  if (eocdOffset < 0) throw new Error("Word文件结构无法识别，请确认文件没有损坏。");
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  let offset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder();
+
+  for (let index = 0; index < entryCount; index += 1) {
+    if (view.getUint32(offset, true) !== 0x02014b50) break;
+    const compressionMethod = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const fileNameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localHeaderOffset = view.getUint32(offset + 42, true);
+    const fileName = decoder.decode(bytes.slice(offset + 46, offset + 46 + fileNameLength));
+
+    if (fileName === wantedName) {
+      if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+        throw new Error("Word文件内容索引无法识别。");
+      }
+      const localNameLength = view.getUint16(localHeaderOffset + 26, true);
+      const localExtraLength = view.getUint16(localHeaderOffset + 28, true);
+      const dataStart = localHeaderOffset + 30 + localNameLength + localExtraLength;
+      const compressed = bytes.slice(dataStart, dataStart + compressedSize);
+      if (compressionMethod === 0) return compressed;
+      if (compressionMethod === 8) return inflateRaw(compressed);
+      throw new Error("这个Word文件使用了暂不支持的压缩格式。");
+    }
+
+    offset += 46 + fileNameLength + extraLength + commentLength;
+  }
+
+  throw new Error("Word文件中没有找到正文内容。");
+}
+
+function documentXmlToText(xml: string) {
+  const parser = new DOMParser();
+  const document = parser.parseFromString(xml, "application/xml");
+  if (document.querySelector("parsererror")) throw new Error("Word正文无法解析。");
+
+  return Array.from(document.getElementsByTagNameNS("*", "p"))
+    .map((paragraph) =>
+      Array.from(paragraph.getElementsByTagNameNS("*", "t"))
+        .map((node) => node.textContent ?? "")
+        .join(""),
+    )
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function readInterviewFile(file: File) {
+  if (/\.docx$/i.test(file.name)) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const documentXml = await readZipEntry(bytes, "word/document.xml");
+    return documentXmlToText(new TextDecoder("utf-8").decode(documentXml));
+  }
+  if (/\.(txt|md)$/i.test(file.name)) return file.text();
+  throw new Error("当前教学Demo只支持 .docx、.txt 和 .md 文件。");
+}
+
+const draftSections: Array<{ key: keyof RecordDraft; title: string }> = [
+  { key: "clientStatements", title: "服务对象陈述" },
+  { key: "socialWorkerObservations", title: "社工观察" },
+  { key: "needs", title: "需要与问题" },
+  { key: "strengthsResources", title: "优势与资源" },
+  { key: "actionsTaken", title: "已采取行动" },
+  { key: "nextPlan", title: "后续计划" },
+  { key: "itemsToVerify", title: "待核实事项" },
+];
+
+function buildSupervisionQuestion(draft: RecordDraft) {
+  const riskLines = draft.riskAssessment.indicators.map(
+    (indicator) => `${indicator.title}：${indicator.evidence}`,
+  );
+  return `请基于知识库资料，为下面这个完全虚构的教学个案提出3—5个可供社工考虑的后续服务方向。
+
+要求：
+1. 不要重复或改写已经约定的“后续计划”，重点指出可进一步考虑的服务方向、澄清问题、伦理与安全边界；
+2. 每个方向说明简短理由，并明确哪些内容需要社工、机构督导或其他专业人员复核；
+3. 只能依据本次RAG检索资料，不得补写事实、诊断、量表分数、政策条文或机构流程；
+4. 输出必须标明“仅供参考”，最终由社会工作者结合完整情境和机构流程判断。
+
+个案摘要：${draft.interviewSummary}
+需要与问题：${draft.needs.join("；") || "访谈中未明确"}
+优势与资源：${draft.strengthsResources.join("；") || "访谈中未明确"}
+已有后续计划：${draft.nextPlan.join("；") || "访谈中未明确"}
+风险线索：${riskLines.join("；") || "当前文字未识别到明确线索"}
+待核实事项：${draft.itemsToVerify.join("；") || "无"}`.slice(0, 3900);
+}
+
+export default function OrganizeWorkspace() {
+  const router = useRouter();
+  const directFileRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const [confirmedFictional, setConfirmedFictional] = useState(false);
+  const [query, setQuery] = useState("");
+  const [foundFiles, setFoundFiles] = useState<LocalFile[]>([]);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [draft, setDraft] = useState<RecordDraft | null>(null);
+  const [draftFileName, setDraftFileName] = useState("");
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [isLoadingSupervision, setIsLoadingSupervision] = useState(false);
+  const [supervisionError, setSupervisionError] = useState("");
+
+  useEffect(() => {
+    folderInputRef.current?.setAttribute("webkitdirectory", "");
+  }, []);
+
+  function ensureFictionalDataConfirmed() {
+    if (confirmedFictional) return true;
+    setError("请先确认本次只使用完全虚构的教学资料。");
+    return false;
+  }
+
+  async function organizeFile(file: File) {
+    if (!ensureFictionalDataConfirmed()) return;
+    setError("");
+    setStatus(`正在读取“${file.name}”`);
+    setIsProcessing(true);
+    setDraft(null);
+    setSupervisionError("");
+
+    try {
+      const interviewText = (await readInterviewFile(file)).trim();
+      if (interviewText.length < 30) throw new Error("文档中的可读取文字太少，暂时无法整理。");
+      if (interviewText.length > 30_000) {
+        throw new Error("文档超过3万字，请先拆分为较短的访谈记录再整理。");
+      }
+
+      setStatus("已读取文档，正在由AI生成结构化草稿");
+      const response = await fetch("/api/records/organize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fileName: file.name, interviewText }),
+      });
+      const payload = (await response.json()) as { draft?: RecordDraft; error?: string };
+      if (!response.ok || !payload.draft) throw new Error(payload.error ?? "AI暂时无法整理这份文档。");
+
+      setDraft(payload.draft);
+      setDraftFileName(file.name);
+      setStatus("个案记录已整理，正在从RAG知识库检索督导资料");
+
+      setIsLoadingSupervision(true);
+      try {
+        const supervisionResponse = await fetch("/api/rag/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: buildSupervisionQuestion(payload.draft) }),
+        });
+        const supervisionPayload = (await supervisionResponse.json()) as SupervisionAdvice & { error?: string };
+        if (!supervisionResponse.ok || !supervisionPayload.answer) {
+          throw new Error(supervisionPayload.error ?? "知识库暂时无法生成督导建议。");
+        }
+        const supervisionAdvice: SupervisionAdvice = {
+          answer: supervisionPayload.answer,
+          note: supervisionPayload.note,
+          sources: supervisionPayload.sources ?? [],
+          mode: supervisionPayload.mode,
+          provider: supervisionPayload.provider,
+          highRisk: Boolean(supervisionPayload.highRisk),
+          generatedAt: new Date().toISOString(),
+        };
+        setDraft((current) => current ? { ...current, supervisionAdvice } : current);
+      } catch (supervisionCaught) {
+        setSupervisionError(supervisionCaught instanceof Error ? supervisionCaught.message : "知识库暂时无法生成督导建议。");
+      } finally {
+        setIsLoadingSupervision(false);
+      }
+      setStatus("整理完成：请由社工逐项核对后再使用");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "文档整理失败，请稍后再试。");
+      setStatus("");
+    } finally {
+      setIsProcessing(false);
+    }
+  }
+
+  function openDirectFilePicker() {
+    if (!ensureFictionalDataConfirmed()) return;
+    directFileRef.current?.click();
+  }
+
+  function openFolderPicker() {
+    if (!ensureFictionalDataConfirmed()) return;
+    if (!query.trim()) {
+      setError("请先输入要查找的文档或文件夹名称。");
+      return;
+    }
+    setError("");
+    setStatus("请在系统窗口中选择允许记案助手查找的文件夹");
+    folderInputRef.current?.click();
+  }
+
+  function handleDirectFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) void organizeFile(file);
+  }
+
+  function handleFolderSelection(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []) as LocalFile[];
+    event.target.value = "";
+    const supported = files.filter((file) => supportedFilePattern.test(file.name));
+    const term = extractSearchTerm(query).toLocaleLowerCase("zh-CN");
+    const matched = supported.filter((file) =>
+      getLocalPath(file).toLocaleLowerCase("zh-CN").includes(term),
+    );
+
+    setFoundFiles(matched);
+    if (matched.length === 0) {
+      setStatus("");
+      setError(
+        supported.length === 0
+          ? "这个文件夹中没有可读取的 Word、TXT 或 Markdown 文档。"
+          : `没有找到名称包含“${extractSearchTerm(query)}”的文档，请修改名称后重试。`,
+      );
+      return;
+    }
+
+    setError("");
+    setStatus(`已在授权文件夹中找到 ${matched.length} 份文档，请选择要整理的一份`);
+  }
+
+  function handleDragEnter(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    if (!event.dataTransfer.types.includes("Files")) return;
+    dragDepthRef.current += 1;
+    setIsDraggingFiles(true);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDraggingFiles(false);
+  }
+
+  async function handleDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingFiles(false);
+    if (isProcessing || !ensureFictionalDataConfirmed()) return;
+
+    setError("");
+    setStatus("正在读取拖入的文件或文件夹");
+    try {
+      const dropped = await collectDroppedFiles(event.dataTransfer);
+      const supported = dropped.filter((file) => supportedFilePattern.test(file.name)).slice(0, 50);
+      if (supported.length === 0) {
+        throw new Error("没有找到可读取的 Word、TXT 或 Markdown 文档。");
+      }
+
+      if (supported.length === 1) {
+        setFoundFiles([]);
+        await organizeFile(supported[0]);
+        return;
+      }
+
+      setDraft(null);
+      setFoundFiles(supported);
+      setStatus(`已从拖入内容中找到 ${supported.length} 份文档，请选择要整理的一份`);
+    } catch (caught) {
+      setStatus("");
+      setError(caught instanceof Error ? caught.message : "无法读取拖入的内容，请改用选择文件按钮。");
+    }
+  }
+
+  async function downloadDraft() {
+    if (!draft) return;
+    setError("");
+    setIsDownloading(true);
+    try {
+      const response = await fetch("/api/records/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceFile: draftFileName, draft }),
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error ?? "暂时无法生成Word文档。");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${draft.caseTitle.replace(/[\\/:*?"<>|]/g, "_") || "个案记录"}_AI草稿.docx`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "暂时无法生成Word文档。");
+    } finally {
+      setIsDownloading(false);
+    }
+  }
+
+  function openSaveWorkflow() {
+    if (!draft) return;
+    stageCaseRecordForSaving({
+      version: 1,
+      id: crypto.randomUUID(),
+      folderId: null,
+      sourceFile: draftFileName,
+      savedAt: new Date().toISOString(),
+      status: "ai_draft_pending_review",
+      draft,
+    });
+    router.push("/cases?save=1");
+  }
+
+  return (
+    <main className="service-page">
+      <div className="ambient ambient-left" aria-hidden="true" />
+      <div className="ambient ambient-right" aria-hidden="true" />
+
+      <header className="service-header">
+        <Link className="back-link" href="/" aria-label="返回进入页面"><span aria-hidden="true">←</span>返回</Link>
+        <Link className="brand" href="/" aria-label="记案助手首页">
+          <span className="brand-mark" aria-hidden="true">记</span>
+          <span className="brand-name">记案助手</span>
+        </Link>
+        <span className="prototype-note">教学原型 · 虚构数据</span>
+      </header>
+
+      <section className="service-content" aria-labelledby="service-title">
+        <div className="service-intro">
+          <p className="eyebrow">智能整理访谈数据</p>
+          <h1 id="service-title">选择一种整理方式</h1>
+          <p>记录由 AI 协助整理，内容提交与专业判断始终由你掌握。</p>
+          <label className="fictional-confirmation">
+            <input
+              type="checkbox"
+              checked={confirmedFictional}
+              onChange={(event) => setConfirmedFictional(event.target.checked)}
+            />
+            我确认本次只使用完全虚构、不可识别个人身份的教学资料
+          </label>
+        </div>
+
+        <div className="method-grid">
+          <article
+            className={`method-card paste-card drop-zone${isDraggingFiles ? " drag-active" : ""}`}
+            onDragEnter={handleDragEnter}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={(event) => void handleDrop(event)}
+            aria-label="访谈文件拖放区域"
+          >
+            <div className="method-topline">
+              <span className="method-number">01</span>
+              <span className="method-icon" aria-hidden="true">文</span>
+            </div>
+            <div className="method-copy">
+              <h2>选择访谈文件</h2>
+              <p>当前教学Demo支持 Word（.docx）、TXT 和 Markdown；PDF、扫描件与MP4将在后续接入。</p>
+            </div>
+            <div className="drop-hint" aria-hidden="true">
+              <span>↓</span>
+              <strong>{isDraggingFiles ? "松开即可读取" : "把文件或文件夹拖到这里"}</strong>
+              <small>一份文件将直接整理；文件夹会先列出可用文档</small>
+            </div>
+            <input
+              ref={directFileRef}
+              className="file-input"
+              type="file"
+              accept=".docx,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
+              onChange={handleDirectFile}
+            />
+            <button className="method-button light-button" type="button" onClick={openDirectFilePicker} disabled={isProcessing}>
+              <span>选择文件并整理</span><span aria-hidden="true">＋</span>
+            </button>
+          </article>
+
+          <article className="method-card ai-card">
+            <div className="method-topline">
+              <span className="method-number">02</span>
+              <span className="method-icon ai-icon" aria-hidden="true">AI</span>
+            </div>
+            <div className="method-copy">
+              <h2>AI 自动抓取</h2>
+              <p>网页无法擅自进入整台电脑；你授权一个文件夹后，记案助手会按名称查找其中的文档。</p>
+            </div>
+            <div className="ai-query">
+              <label htmlFor="document-query">告诉记案助手你要整理的文档或文件夹</label>
+              <textarea
+                id="document-query"
+                rows={3}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="例如：我想整理“记案助手_5份标准演示案例”中的文档。"
+              />
+            </div>
+            <input ref={folderInputRef} className="file-input" type="file" multiple onChange={handleFolderSelection} />
+            <button className="method-button dark-button" type="button" onClick={openFolderPicker} disabled={isProcessing}>
+              <span>授权文件夹并查找</span><span aria-hidden="true">→</span>
+            </button>
+            <p className="permission-note"><span aria-hidden="true">○</span>仅访问你在系统窗口中主动选择的文件夹</p>
+          </article>
+        </div>
+
+        {(status || error) && (
+          <div className={`organize-status${error ? " error" : ""}`} role="status">
+            {isProcessing && <span className="status-spinner" aria-hidden="true" />}
+            <span>{error || status}</span>
+          </div>
+        )}
+
+        {foundFiles.length > 0 && (
+          <section className="found-documents" aria-labelledby="found-title">
+            <div><p className="eyebrow">已获授权</p><h2 id="found-title">选择一份文档开始整理</h2></div>
+            <div className="found-document-list">
+              {foundFiles.map((file) => (
+                <button type="button" key={getLocalPath(file)} onClick={() => void organizeFile(file)} disabled={isProcessing}>
+                  <span aria-hidden="true">文</span>
+                  <span><strong>{file.name}</strong><small>{getLocalPath(file)}</small></span>
+                  <b aria-hidden="true">整理 →</b>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {draft && (
+          <section className="record-draft" aria-labelledby="draft-title">
+            <div className="draft-heading">
+              <div><p className="eyebrow">AI草稿 · 尚未确认</p><h2 id="draft-title">{draft.caseTitle}</h2><p>来源文件：{draftFileName}</p></div>
+              <div className="draft-actions">
+                <button className="save-record-button" type="button" onClick={openSaveWorkflow}>保存个案记录</button>
+                <button className="download-record-button" type="button" onClick={() => void downloadDraft()} disabled={isDownloading}>{isDownloading ? "正在生成Word…" : "下载Word草稿"}</button>
+              </div>
+            </div>
+            <div className="draft-summary"><strong>访谈摘要</strong><p>{draft.interviewSummary}</p></div>
+            <section className={`assessment-panel ${draft.riskAssessment.status}`} aria-labelledby="assessment-title">
+              <div className="assessment-heading">
+                <div>
+                  <p className="eyebrow">已确认量表清单 · {draft.riskAssessment.catalogVerifiedOn}</p>
+                  <h3 id="assessment-title">标准化评估与风险提示</h3>
+                </div>
+                <span>{draft.riskAssessment.status === "human_review_required" ? "需人工复核" : draft.riskAssessment.status === "assessment_suggested" ? "建议进一步评估" : "未见明确线索"}</span>
+              </div>
+              <p className="assessment-summary">{draft.riskAssessment.summary}</p>
+              <div className="assessment-boundary"><strong>重要：</strong>访谈原文不是量表逐题作答，本页不会据此生成量表分数、临界值结论或诊断。</div>
+
+              {draft.riskAssessment.indicators.length > 0 && (
+                <div className="risk-indicator-list">
+                  <h4>需要社工核实的线索</h4>
+                  {draft.riskAssessment.indicators.map((indicator) => (
+                    <article key={indicator.id}>
+                      <div><strong>{indicator.title}</strong><span className={`priority-tag ${indicator.priority}`}>{indicator.priority === "immediate" ? "立即复核" : indicator.priority === "priority" ? "优先复核" : "常规核实"}</span></div>
+                      <blockquote>原文证据：{indicator.evidence}</blockquote>
+                      <p>{indicator.reason}</p>
+                      <p><b>建议动作：</b>{indicator.action}</p>
+                    </article>
+                  ))}
+                </div>
+              )}
+
+              <div className="scale-suggestion-list">
+                <h4>建议由社工另行施测</h4>
+                {draft.riskAssessment.suggestedAssessments.length > 0 ? draft.riskAssessment.suggestedAssessments.map((scale) => (
+                  <article key={scale.scaleId}>
+                    <div className="scale-title"><span>{scale.scaleId}</span><strong>{scale.abbreviation} · {scale.name}</strong></div>
+                    <p>{scale.reason}</p>
+                    <dl><div><dt>适用范围</dt><dd>{scale.population} · {scale.domain}</dd></div><div><dt>施测要求</dt><dd>{scale.administration}</dd></div><div><dt>AI边界</dt><dd>{scale.aiBoundary}</dd></div><div><dt>中文/本土化</dt><dd>{scale.localization}</dd></div></dl>
+                    <a href={scale.officialUrl} target="_blank" rel="noreferrer">查看官方来源 ↗</a>
+                  </article>
+                )) : <p className="no-scale-suggestion">当前未从已确认清单中匹配到需要建议施测的量表。</p>}
+              </div>
+
+              {draft.riskAssessment.nonScalePrompts.length > 0 && <div className="non-scale-prompts"><h4>非量表核实事项</h4><ul>{draft.riskAssessment.nonScalePrompts.map((item) => <li key={item}>{item}</li>)}</ul></div>}
+              <details className="assessment-limitations"><summary>查看AI使用边界</summary><ul>{draft.riskAssessment.limitations.map((item) => <li key={item}>{item}</li>)}</ul></details>
+            </section>
+            <div className="draft-section-grid">
+              {draftSections.map(({ key, title }) => {
+                const items = draft[key] as string[];
+                return (
+                  <article key={key}><h3>{title}</h3>{items.length > 0 ? <ul>{items.map((item, index) => <li key={`${key}-${index}`}>{item}</li>)}</ul> : <p>访谈中未明确提及</p>}</article>
+                );
+              })}
+              <article className="ai-supervision-advice" aria-labelledby="supervision-advice-title">
+                <div className="ai-supervision-title">
+                  <h3 id="supervision-advice-title">AI督导建议</h3>
+                  <span>仅供参考</span>
+                </div>
+                {isLoadingSupervision ? (
+                  <p className="supervision-loading"><span className="status-spinner" aria-hidden="true" />正在检索知识库并生成建议…</p>
+                ) : draft.supervisionAdvice ? (
+                  <>
+                    <p className="supervision-answer">{draft.supervisionAdvice.answer}</p>
+                    <div className="supervision-source-list">
+                      <strong>本次检索来源</strong>
+                      {draft.supervisionAdvice.sources.length > 0 ? (
+                        <ul>{draft.supervisionAdvice.sources.map((source) => (
+                          <li key={source.id}>
+                            {source.url ? <a href={source.url} target="_blank" rel="noreferrer">[{source.id}] {source.title} ↗</a> : <span>[{source.id}] {source.title}</span>}
+                            <small>{source.authority} · {source.contentLevel}</small>
+                          </li>
+                        ))}</ul>
+                      ) : <p>本次没有取得可直接引用的知识片段。</p>}
+                    </div>
+                    <p className="supervision-note">{draft.supervisionAdvice.note}</p>
+                  </>
+                ) : (
+                  <p className="supervision-unavailable">{supervisionError || "当前知识库没有返回足够依据。可前往督导服务补充情境后再次提问。"}</p>
+                )}
+              </article>
+            </div>
+            <p className="draft-boundary">请逐项对照原始访谈记录核对。未经社工确认，任何AI内容都不能作为正式个案记录。</p>
+          </section>
+        )}
+      </section>
+
+    </main>
+  );
+}
