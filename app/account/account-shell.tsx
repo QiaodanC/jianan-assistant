@@ -134,6 +134,7 @@ export default function AccountShell({ children }: { children: ReactNode }) {
   const [newPassword, setNewPassword] = useState("");
   const [newPasswordConfirmation, setNewPasswordConfirmation] = useState("");
   const [passwordNotice, setPasswordNotice] = useState("");
+  const [testBoundaryConfirmed, setTestBoundaryConfirmed] = useState(false);
 
   useEffect(() => {
     const savedAccount = readAccount();
@@ -179,6 +180,10 @@ export default function AccountShell({ children }: { children: ReactNode }) {
       setAuthError("两次输入的密码不一致。");
       return;
     }
+    if (!testBoundaryConfirmed) {
+      setAuthError("请先确认你理解本测试版的数据边界。");
+      return;
+    }
 
     setAuthBusy(true);
     try {
@@ -197,8 +202,9 @@ export default function AccountShell({ children }: { children: ReactNode }) {
       setSignedIn(true);
       setPassword("");
       setPasswordConfirmation("");
+      setTestBoundaryConfirmed(false);
     } catch {
-      setAuthError("当前浏览器无法安全创建教学账号，请使用最新版浏览器后重试。");
+      setAuthError("当前浏览器无法安全创建体验账号，请使用最新版浏览器后重试。");
     } finally {
       setAuthBusy(false);
     }
@@ -291,7 +297,7 @@ export default function AccountShell({ children }: { children: ReactNode }) {
   }
 
   function clearLocalAccount() {
-    if (!window.confirm("确定清除当前浏览器中的教学账号吗？个人信息也会一并清除，且无法恢复。")) return;
+    if (!window.confirm("确定清除当前浏览器中的体验账号吗？个人信息也会一并清除，且无法恢复。")) return;
     window.localStorage.removeItem(ACCOUNT_KEY);
     window.sessionStorage.removeItem(SESSION_KEY);
     setAccount(null);
@@ -300,7 +306,7 @@ export default function AccountShell({ children }: { children: ReactNode }) {
     setPassword("");
     setProfile(emptyProfile);
     setAuthError("");
-    setAuthNotice("本机教学账号已清除，可以重新注册");
+    setAuthNotice("本机体验账号已清除，可以重新注册");
   }
 
   function openSettings() {
@@ -331,15 +337,15 @@ export default function AccountShell({ children }: { children: ReactNode }) {
               <span><strong>记案助手</strong><small>社工智能协作者</small></span>
             </div>
             <p className="account-eyebrow">{account ? "欢迎回来" : "首次使用"}</p>
-            <h1 id="account-gate-title">{account ? "登录教学账号" : "创建教学账号"}</h1>
+            <h1 id="account-gate-title">{account ? "登录本机体验账号" : "创建本机体验账号"}</h1>
             <p className="account-auth-intro">
               {account
                 ? "请输入当前浏览器中保存的用户名和密码。"
                 : "使用一个非本人姓名的用户名和密码即可开始，无需填写职业、单位或城市。"}
             </p>
             <div className="account-privacy-note">
-              <strong>仅用于教学 Demo</strong>
-              <span>账号只保存在当前浏览器，不会跨设备同步。请勿填写真实敏感身份信息。</span>
+              <strong>公开用户测试版 · 不是机构正式系统</strong>
+              <span>账号只保存在当前浏览器；AI整理与督导文本会经过服务器调用DeepSeek。请勿填写真实敏感身份或可识别个案信息。</span>
             </div>
 
             <form className="account-auth-form" onSubmit={account ? login : register}>
@@ -361,25 +367,31 @@ export default function AccountShell({ children }: { children: ReactNode }) {
                 required
               />
               {!account && (
-                <Field
-                  label="确认密码"
-                  value={passwordConfirmation}
-                  onChange={setPasswordConfirmation}
-                  type="password"
-                  placeholder="再次输入密码"
-                  autoComplete="new-password"
-                  required
-                />
+                <>
+                  <Field
+                    label="确认密码"
+                    value={passwordConfirmation}
+                    onChange={setPasswordConfirmation}
+                    type="password"
+                    placeholder="再次输入密码"
+                    autoComplete="new-password"
+                    required
+                  />
+                  <label className="account-boundary-confirmation">
+                    <input type="checkbox" checked={testBoundaryConfirmed} onChange={(event) => setTestBoundaryConfirmed(event.target.checked)} />
+                    <span>我理解：这里只能使用示例、完全虚构或充分脱敏的测试资料；AI结果必须由人复核。</span>
+                  </label>
+                </>
               )}
               {authError && <p className="account-form-message error" role="alert">{authError}</p>}
               {authNotice && <p className="account-form-message" role="status">{authNotice}</p>}
               <button className="account-primary-button" type="submit" disabled={authBusy}>
-                {authBusy ? "正在处理……" : account ? "登录记案助手" : "快速注册并进入"}
+                {authBusy ? "正在处理……" : account ? "登录记案助手" : "创建体验账号并进入"}
               </button>
             </form>
             {account && (
               <button className="account-text-button" type="button" onClick={clearLocalAccount}>
-                忘记密码？清除本机教学账号并重新注册
+                忘记密码？清除本机体验账号并重新注册
               </button>
             )}
           </section>
@@ -407,8 +419,8 @@ export default function AccountShell({ children }: { children: ReactNode }) {
 
             <div className="settings-scroll-area">
               <div className="settings-safety-note">
-                <strong>本机教学账号</strong>
-                <span>信息仅保存在当前浏览器，不会跨设备同步。请勿填写真实个案或敏感身份资料。</span>
+                <strong>本机体验账号</strong>
+                <span>账号信息与个案目录只保存在当前浏览器；AI处理文本会经过服务器。请勿填写真实个案或敏感身份资料。</span>
               </div>
 
               <form className="settings-section" onSubmit={updateProfile}>

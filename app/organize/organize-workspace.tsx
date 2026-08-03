@@ -21,6 +21,8 @@ type BatchItem = {
   supervisionError?: string;
 };
 
+type EditableListKey = "clientStatements" | "socialWorkerObservations" | "needs" | "strengthsResources" | "actionsTaken" | "nextPlan" | "itemsToVerify";
+
 type DroppedEntry = {
   isFile: boolean;
   isDirectory: boolean;
@@ -187,7 +189,7 @@ async function readInterviewFile(file: File) {
   throw new Error("当前教学Demo只支持 .docx、.txt 和 .md 文件。");
 }
 
-const draftSections: Array<{ key: keyof RecordDraft; title: string }> = [
+const draftSections: Array<{ key: EditableListKey; title: string }> = [
   { key: "clientStatements", title: "服务对象陈述" },
   { key: "socialWorkerObservations", title: "社工观察" },
   { key: "needs", title: "需要与问题" },
@@ -276,6 +278,7 @@ export default function OrganizeWorkspace() {
   const folderInputRef = useRef<HTMLInputElement>(null);
   const draftSectionRef = useRef<HTMLElement>(null);
   const dragDepthRef = useRef(0);
+  const editBackupRef = useRef<RecordDraft | null>(null);
   const [confirmedFictional, setConfirmedFictional] = useState(false);
   const [query, setQuery] = useState("");
   const [foundFiles, setFoundFiles] = useState<LocalFile[]>([]);
@@ -290,6 +293,8 @@ export default function OrganizeWorkspace() {
   const [isDownloading, setIsDownloading] = useState(false);
   const [isLoadingSupervision, setIsLoadingSupervision] = useState(false);
   const [supervisionError, setSupervisionError] = useState("");
+  const [isEditingDraft, setIsEditingDraft] = useState(false);
+  const [activeBatchItemId, setActiveBatchItemId] = useState<string | null>(null);
 
   useEffect(() => {
     folderInputRef.current?.setAttribute("webkitdirectory", "");
@@ -307,6 +312,8 @@ export default function OrganizeWorkspace() {
     setStatus(`正在读取“${file.name}”`);
     setIsProcessing(true);
     setDraft(null);
+    setIsEditingDraft(false);
+    setActiveBatchItemId(null);
     setSupervisionError("");
 
     try {
@@ -339,6 +346,8 @@ export default function OrganizeWorkspace() {
     setBatchItems([]);
     setDraft(null);
     setDraftFileName("");
+    setIsEditingDraft(false);
+    setActiveBatchItemId(null);
     setSupervisionError("");
     setError("");
     setStatus(
@@ -370,6 +379,8 @@ export default function OrganizeWorkspace() {
     setError("");
     setDraft(null);
     setDraftFileName("");
+    setIsEditingDraft(false);
+    setActiveBatchItemId(null);
     setSupervisionError("");
     setIsProcessing(true);
 
@@ -421,6 +432,8 @@ export default function OrganizeWorkspace() {
     if (!item.draft) return;
     setDraft(item.draft);
     setDraftFileName(item.file.name);
+    setIsEditingDraft(false);
+    setActiveBatchItemId(item.id);
     setSupervisionError(item.supervisionError ?? "");
     window.setTimeout(() => draftSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   }
@@ -563,6 +576,59 @@ export default function OrganizeWorkspace() {
     } finally {
       setIsDownloading(false);
     }
+  }
+
+  function startEditingDraft() {
+    if (!draft) return;
+    editBackupRef.current = structuredClone(draft);
+    setIsEditingDraft(true);
+    setError("");
+    setStatus("正在编辑AI草稿；风险提示、来源与AI督导建议保持只读");
+  }
+
+  function updateDraftText(key: "caseTitle" | "interviewSummary", value: string) {
+    setDraft((current) => current ? { ...current, [key]: value } : current);
+  }
+
+  function updateDraftList(key: EditableListKey, value: string) {
+    setDraft((current) => current ? {
+      ...current,
+      [key]: value.split("\n").map((item) => item.trim()).filter(Boolean),
+    } : current);
+  }
+
+  function saveDraftEdits() {
+    if (!draft) return;
+    const normalizedDraft: RecordDraft = {
+      ...draft,
+      caseTitle: draft.caseTitle.trim(),
+      interviewSummary: draft.interviewSummary.trim(),
+      clientStatements: draft.clientStatements.map((item) => item.trim()).filter(Boolean),
+      socialWorkerObservations: draft.socialWorkerObservations.map((item) => item.trim()).filter(Boolean),
+      needs: draft.needs.map((item) => item.trim()).filter(Boolean),
+      strengthsResources: draft.strengthsResources.map((item) => item.trim()).filter(Boolean),
+      actionsTaken: draft.actionsTaken.map((item) => item.trim()).filter(Boolean),
+      nextPlan: draft.nextPlan.map((item) => item.trim()).filter(Boolean),
+      itemsToVerify: draft.itemsToVerify.map((item) => item.trim()).filter(Boolean),
+    };
+    if (!normalizedDraft.caseTitle || !normalizedDraft.interviewSummary) {
+      setError("个案标题和访谈摘要不能为空，请补充后再保存修改。");
+      return;
+    }
+    setDraft(normalizedDraft);
+    if (activeBatchItemId) updateBatchItem(activeBatchItemId, { draft: normalizedDraft });
+    editBackupRef.current = null;
+    setIsEditingDraft(false);
+    setError("");
+    setStatus("草稿修改已保存；你可以继续下载Word或保存到个案目录");
+  }
+
+  function cancelDraftEdits() {
+    if (editBackupRef.current) setDraft(editBackupRef.current);
+    editBackupRef.current = null;
+    setIsEditingDraft(false);
+    setError("");
+    setStatus("已取消本次草稿修改");
   }
 
   function openSaveWorkflow() {
@@ -757,13 +823,28 @@ export default function OrganizeWorkspace() {
         {draft && (
           <section ref={draftSectionRef} className="record-draft" aria-labelledby="draft-title">
             <div className="draft-heading">
-              <div><p className="eyebrow">AI草稿 · 尚未确认</p><h2 id="draft-title">{draft.caseTitle}</h2><p>来源文件：{draftFileName}</p></div>
+              <div className="draft-title-group">
+                <p className="eyebrow">AI草稿 · 尚未确认</p>
+                {isEditingDraft
+                  ? <input id="draft-title" className="draft-title-input" aria-label="个案标题" value={draft.caseTitle} onChange={(event) => updateDraftText("caseTitle", event.target.value)} />
+                  : <h2 id="draft-title">{draft.caseTitle}</h2>}
+                <p>来源文件：{draftFileName}</p>
+              </div>
               <div className="draft-actions">
-                <button className="save-record-button" type="button" onClick={openSaveWorkflow}>保存个案记录</button>
-                <button className="download-record-button" type="button" onClick={() => void downloadDraft()} disabled={isDownloading}>{isDownloading ? "正在生成Word…" : "下载Word草稿"}</button>
+                {isEditingDraft ? (
+                  <>
+                    <button className="save-edit-button" type="button" onClick={saveDraftEdits}>保存修改</button>
+                    <button className="cancel-edit-button" type="button" onClick={cancelDraftEdits}>取消编辑</button>
+                  </>
+                ) : <button className="edit-draft-button" type="button" onClick={startEditingDraft}>编辑</button>}
+                <button className="save-record-button" type="button" onClick={openSaveWorkflow} disabled={isEditingDraft}>保存个案记录</button>
+                <button className="download-record-button" type="button" onClick={() => void downloadDraft()} disabled={isDownloading || isEditingDraft}>{isDownloading ? "正在生成Word…" : "下载Word草稿"}</button>
               </div>
             </div>
-            <div className="draft-summary"><strong>访谈摘要</strong><p>{draft.interviewSummary}</p></div>
+            {isEditingDraft && <div className="draft-edit-notice"><strong>正在编辑可确认内容</strong><span>每行代表一条记录；标准化评估、风险提示、RAG来源和AI督导建议保持只读。</span></div>}
+            <div className="draft-summary"><strong>访谈摘要</strong>{isEditingDraft
+              ? <textarea aria-label="访谈摘要" value={draft.interviewSummary} onChange={(event) => updateDraftText("interviewSummary", event.target.value)} />
+              : <p>{draft.interviewSummary}</p>}</div>
             <section className={`assessment-panel ${draft.riskAssessment.status}`} aria-labelledby="assessment-title">
               <div className="assessment-heading">
                 <div>
@@ -808,7 +889,12 @@ export default function OrganizeWorkspace() {
               {draftSections.map(({ key, title }) => {
                 const items = draft[key] as string[];
                 return (
-                  <article key={key}><h3>{title}</h3>{items.length > 0 ? <ul>{items.map((item, index) => <li key={`${key}-${index}`}>{item}</li>)}</ul> : <p>访谈中未明确提及</p>}</article>
+                  <article key={key} className={isEditingDraft ? "editable-draft-section" : undefined}>
+                    <h3>{title}</h3>
+                    {isEditingDraft
+                      ? <textarea aria-label={title} value={items.join("\n")} onChange={(event) => updateDraftList(key, event.target.value)} placeholder="每行填写一条；没有内容时可留空" />
+                      : items.length > 0 ? <ul>{items.map((item, index) => <li key={`${key}-${index}`}>{item}</li>)}</ul> : <p>访谈中未明确提及</p>}
+                  </article>
                 );
               })}
               <article className="ai-supervision-advice" aria-labelledby="supervision-advice-title">

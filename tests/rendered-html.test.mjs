@@ -30,10 +30,26 @@ test("renders the 记案助手 entry page", async () => {
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /<title>记案助手｜社工智能协作者<\/title>/);
+  assert.match(html, /<title>记案助手｜社工智能协作者公开测试版<\/title>/);
   assert.match(html, /从访谈记录到持续跟进/);
   assert.match(html, /督导服务/);
+  assert.match(html, /公开用户测试版/);
+  assert.match(html, /真实用户体验产品流程/);
+  assert.match(html, /AI处理会经过服务器/);
+  assert.match(html, /填写测试反馈/);
+  assert.doesNotMatch(html, /143|12 个进行中/);
   assert.doesNotMatch(html, /codex-preview|Your site is taking shape/i);
+});
+
+test("renders a privacy-preserving user-test feedback form", async () => {
+  const response = await fetchFromSite("/feedback");
+  assert.equal(response.status, 200);
+
+  const html = await response.text();
+  assert.match(html, /告诉我们真实体验/);
+  assert.match(html, /不会自动上传/);
+  assert.match(html, /生成反馈文本/);
+  assert.match(html, /不要填写真实姓名/);
 });
 
 test("renders the supervision interface", async () => {
@@ -64,6 +80,11 @@ test("renders a functional local-document authorization flow", async () => {
   assert.match(organizeSource, /保存个案记录/);
   assert.match(organizeSource, /\/cases\?save=1/);
   assert.match(organizeSource, /下载Word草稿/);
+  assert.match(organizeSource, />编辑</);
+  assert.match(organizeSource, /保存修改/);
+  assert.match(organizeSource, /取消编辑/);
+  assert.match(organizeSource, /updateDraftList/);
+  assert.match(organizeSource, /风险提示、来源与AI督导建议保持只读/);
   assert.match(organizeSource, /AI督导建议/);
   assert.match(organizeSource, /仅供参考/);
   assert.match(organizeSource, /\/api\/rag\/query/);
@@ -139,14 +160,17 @@ test("downloads an editable Word case record with assessment analysis", async ()
   assert.match(packageText, /待社会工作者核对确认/);
 });
 
-test("provides a browser-local teaching account and global user settings", async () => {
+test("provides a browser-local user-test account and global user settings", async () => {
   const response = await fetchFromSite("/");
   assert.equal(response.status, 200);
 
   const html = await response.text();
   assert.match(html, /正在准备记案助手/);
-  assert.match(accountShellSource, /创建教学账号/);
-  assert.match(accountShellSource, /登录教学账号/);
+  assert.match(accountShellSource, /创建本机体验账号/);
+  assert.match(accountShellSource, /登录本机体验账号/);
+  assert.match(accountShellSource, /公开用户测试版/);
+  assert.match(accountShellSource, /AI整理与督导文本会经过服务器/);
+  assert.match(accountShellSource, /testBoundaryConfirmed/);
   assert.match(accountShellSource, /PBKDF2/);
   assert.match(accountShellSource, /iterations: 120_000/);
   assert.match(accountShellSource, /个人信息/);
@@ -154,7 +178,7 @@ test("provides a browser-local teaching account and global user settings", async
   assert.match(accountShellSource, /切换语言/);
   assert.match(accountShellSource, /字体大小/);
   assert.match(accountShellSource, /界面风格/);
-  assert.match(accountShellSource, /仅保存在当前浏览器/);
+  assert.match(accountShellSource, /只保存在当前浏览器/);
   assert.match(accountShellSource, /打开用户设置/);
 });
 
