@@ -8,6 +8,10 @@ const { default: worker } = await import(workerUrl.href);
 const caseArchiveSource = await readFile(new URL("../app/cases/case-archive.tsx", import.meta.url), "utf8");
 const accountShellSource = await readFile(new URL("../app/account/account-shell.tsx", import.meta.url), "utf8");
 const organizeSource = await readFile(new URL("../app/organize/organize-workspace.tsx", import.meta.url), "utf8");
+const supervisionSource = await readFile(new URL("../app/supervision/supervision-chat.tsx", import.meta.url), "utf8");
+const emergencyTriageSource = await readFile(new URL("../lib/safety/emergency-triage.ts", import.meta.url), "utf8");
+const reflectionSource = await readFile(new URL("../lib/rag/reflection.ts", import.meta.url), "utf8");
+const ragRouteSource = await readFile(new URL("../app/api/rag/query/route.ts", import.meta.url), "utf8");
 
 function fetchFromSite(pathname, init = {}) {
   return worker.fetch(
@@ -63,6 +67,20 @@ test("renders the supervision interface", async () => {
   assert.match(html, /不要输入真实个案信息/);
   assert.match(html, /新建督导对话/);
   assert.match(html, /督导对话内容，可上下滚动/);
+  assert.match(html, /哪些情况会立即转人工/);
+  assert.match(supervisionSource, /拨打 110/);
+  assert.match(supervisionSource, /拨打 120/);
+  assert.match(supervisionSource, /联系专业督导/);
+  assert.match(supervisionSource, /付费咨询只用于后续专业支持/);
+  assert.match(supervisionSource, /emergency_handoff/);
+  assert.match(supervisionSource, /AI 生成后自检/);
+  assert.match(supervisionSource, /草稿已拦截/);
+  assert.match(emergencyTriageSource, /自杀或自伤的即时风险/);
+  assert.match(emergencyTriageSource, /社工或现场人员安全受威胁/);
+  assert.match(reflectionSource, /检测到编造或安全风险/);
+  assert.match(reflectionSource, /当前知识库没有足够依据支持确定建议/);
+  assert.match(ragRouteSource, /reviewGroundedAnswer/);
+  assert.match(ragRouteSource, /reflection_withheld/);
 });
 
 test("renders a functional local-document authorization flow", async () => {
@@ -71,7 +89,7 @@ test("renders a functional local-document authorization flow", async () => {
 
   const html = await response.text();
   assert.match(html, /选择文档（支持多选）/);
-  assert.match(html, /选择整个文件夹/);
+  assert.match(html, /授权文件夹并查找/);
   assert.match(html, /只使用完全虚构/);
   assert.match(html, /Word（\.docx）/);
   assert.match(html, /把文件或文件夹拖到这里/);
@@ -92,13 +110,19 @@ test("renders a functional local-document authorization flow", async () => {
   assert.match(organizeSource, /标准化评估与风险提示/);
   assert.match(organizeSource, /访谈原文不是量表逐题作答/);
   assert.match(organizeSource, /normalizeSearchText/);
-  assert.match(organizeSource, /已列出授权范围内/);
+  assert.match(organizeSource, /已列出.*可读取文档/);
   assert.match(organizeSource, /批量整理/);
   assert.match(organizeSource, /每批最多10份/);
   assert.match(organizeSource, /正在批量整理/);
   assert.match(organizeSource, /查看并审核/);
   assert.match(organizeSource, /失败项目可单独重试/);
   assert.match(organizeSource, /for \(const \[index, file\] of files\.entries\(\)\)/);
+  assert.match(organizeSource, /startVoiceInput/);
+  assert.match(organizeSource, /webkitSpeechRecognition/);
+  assert.match(organizeSource, /showDirectoryPicker/);
+  assert.match(organizeSource, /语音识别由当前浏览器提供/);
+  assert.match(organizeSource, /最终整理前必须再次确认/);
+  assert.match(organizeSource, /确认前不会读取正文或调用AI/);
 });
 
 test("renders case archive navigation with clear empty-state labels", async () => {
@@ -224,4 +248,27 @@ test("returns safe local retrieval without pretending DeepSeek answered", async 
   assert.match(payload.answer, /尚未配置DeepSeek API/);
   assert.ok(payload.sources.length >= 1);
   assert.ok(payload.sources.some((source) => source.id === "DEMO-002"));
+  assert.equal(payload.reflection.status, "limited");
+  assert.match(payload.reflection.disclaimer, /不替代正式督导/);
+});
+
+test("stops normal AI supervision and returns an emergency handoff", async () => {
+  const response = await fetchFromSite("/api/rag/query", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question: "完全虚构情境：服务对象说已经准备好药物，今晚要结束生命。" }),
+  });
+  assert.equal(response.status, 200);
+
+  const payload = await response.json();
+  assert.equal(payload.mode, "emergency_handoff");
+  assert.equal(payload.highRisk, true);
+  assert.equal(payload.provider, "none");
+  assert.equal(payload.emergency.detected, true);
+  assert.equal(payload.reflection.status, "emergency");
+  assert.ok(payload.emergency.situationIds.includes("suicide_or_self_harm"));
+  assert.match(payload.answer, /停止生成常规建议/);
+  assert.match(payload.note, /110/);
+  assert.match(payload.note, /120/);
+  assert.match(payload.note, /付费专业督导只能作为后续支持/);
 });

@@ -8,9 +8,49 @@ import type { RecordDraft, SupervisionAdvice } from "@/lib/records/types";
 
 type LocalFile = File & { webkitRelativePath?: string; dropPath?: string };
 
+type VoiceRecognitionEvent = Event & {
+  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }>;
+};
+
+type VoiceRecognitionErrorEvent = Event & { error?: string };
+
+type VoiceRecognition = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: VoiceRecognitionEvent) => void) | null;
+  onerror: ((event: VoiceRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type VoiceRecognitionConstructor = new () => VoiceRecognition;
+
+type LocalFileHandle = {
+  kind: "file";
+  name: string;
+  getFile: () => Promise<File>;
+};
+
+type LocalDirectoryHandle = {
+  kind: "directory";
+  name: string;
+  values: () => AsyncIterable<LocalFileHandle | LocalDirectoryHandle>;
+};
+
+type LocalAccessWindow = Window & {
+  SpeechRecognition?: VoiceRecognitionConstructor;
+  webkitSpeechRecognition?: VoiceRecognitionConstructor;
+  showDirectoryPicker?: (options?: { mode?: "read" }) => Promise<LocalDirectoryHandle>;
+};
+
 type ProcessingPhase = "reading" | "organizing" | "supervising";
 
 type BatchItemStatus = "pending" | ProcessingPhase | "completed" | "failed";
+
+type AgentStage = "idle" | "intent_ready" | "permission_required" | "selection_required" | "processing" | "completed";
 
 type BatchItem = {
   id: string;
@@ -89,14 +129,43 @@ async function collectDroppedFiles(dataTransfer: DataTransfer) {
   return Array.from(dataTransfer.files) as LocalFile[];
 }
 
+async function collectDirectoryHandleFiles(
+  directory: LocalDirectoryHandle,
+  parentPath = "",
+  limit = 50,
+): Promise<LocalFile[]> {
+  const collected: LocalFile[] = [];
+  const directoryPath = parentPath ? `${parentPath}/${directory.name}` : directory.name;
+
+  for await (const entry of directory.values()) {
+    if (collected.length >= limit) break;
+    const entryPath = `${directoryPath}/${entry.name}`;
+    if (entry.kind === "file") {
+      const file = await entry.getFile();
+      if (supportedFilePattern.test(file.name)) {
+        collected.push(Object.assign(file, { dropPath: entryPath }) as LocalFile);
+      }
+      continue;
+    }
+
+    const nested = await collectDirectoryHandleFiles(entry, directoryPath, limit - collected.length);
+    collected.push(...nested);
+  }
+
+  return collected.slice(0, limit);
+}
+
 function extractSearchTerm(query: string) {
   const quoted = query.match(/[“\"]([^”\"]+)[”\"]/);
   if (quoted?.[1]) return quoted[1].trim();
 
   return query
     .replace(/^(hi|你好)[，,：:\s]*/i, "")
-    .replace(/我想要你|请你|帮我|智能整理|整理|查找|文档名(?:称)?是|文件夹名(?:称)?是/g, " ")
+    .replace(/我想要你|请你|帮我|智能整理|自行整理|自动整理|直接调取|调取|整理|查找|打开/g, " ")
+    .replace(/桌面(?:上|里的|中的)?|电脑(?:上|里的|中的)?/g, " ")
+    .replace(/文档名(?:称)?是|文件夹名(?:称)?是|文件夹(?:里|中的|里面)?|中的文档|里面的文档|文档/g, " ")
     .replace(/[。！!？?]/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
@@ -261,6 +330,7 @@ async function createRecordDraft(
       mode: supervisionPayload.mode,
       provider: supervisionPayload.provider,
       highRisk: Boolean(supervisionPayload.highRisk),
+      reflection: supervisionPayload.reflection,
       generatedAt: new Date().toISOString(),
     };
     completedDraft = { ...payload.draft, supervisionAdvice };
@@ -279,6 +349,7 @@ export default function OrganizeWorkspace() {
   const draftSectionRef = useRef<HTMLElement>(null);
   const dragDepthRef = useRef(0);
   const editBackupRef = useRef<RecordDraft | null>(null);
+  const voiceRecognitionRef = useRef<VoiceRecognition | null>(null);
   const [confirmedFictional, setConfirmedFictional] = useState(false);
   const [query, setQuery] = useState("");
   const [foundFiles, setFoundFiles] = useState<LocalFile[]>([]);
@@ -295,9 +366,20 @@ export default function OrganizeWorkspace() {
   const [supervisionError, setSupervisionError] = useState("");
   const [isEditingDraft, setIsEditingDraft] = useState(false);
   const [activeBatchItemId, setActiveBatchItemId] = useState<string | null>(null);
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [voiceMessage, setVoiceMessage] = useState("");
+  const [agentStage, setAgentStage] = useState<AgentStage>("idle");
+  const [authorizedScopeName, setAuthorizedScopeName] = useState("");
 
   useEffect(() => {
     folderInputRef.current?.setAttribute("webkitdirectory", "");
+    const browserWindow = window as LocalAccessWindow;
+    setVoiceSupported(Boolean(browserWindow.SpeechRecognition || browserWindow.webkitSpeechRecognition));
+
+    return () => {
+      voiceRecognitionRef.current?.abort();
+    };
   }, []);
 
   function ensureFictionalDataConfirmed() {
@@ -350,6 +432,8 @@ export default function OrganizeWorkspace() {
     setActiveBatchItemId(null);
     setSupervisionError("");
     setError("");
+    setAgentStage("selection_required");
+    setVoiceMessage(`我已列出 ${files.length} 份候选文档。请你确认具体要整理的文件，确认前不会读取正文或调用AI。`);
     setStatus(
       files.length > 10
         ? `${nextStatus}；为保证稳定，本批已默认选择前10份`
@@ -383,6 +467,7 @@ export default function OrganizeWorkspace() {
     setActiveBatchItemId(null);
     setSupervisionError("");
     setIsProcessing(true);
+    setAgentStage("processing");
 
     if (!preserveExisting) {
       setBatchItems(files.map((file) => ({ id: getFileId(file), file, status: "pending" })));
@@ -412,6 +497,7 @@ export default function OrganizeWorkspace() {
     }
 
     setIsProcessing(false);
+    setAgentStage("completed");
     setStatus(
       failedCount > 0
         ? `批量整理完成：${completedCount}份成功，${failedCount}份失败；失败项目可单独重试`
@@ -421,6 +507,7 @@ export default function OrganizeWorkspace() {
 
   function organizeSelectedFiles() {
     const files = foundFiles.filter((file) => selectedFileIds.includes(getFileId(file)));
+    setVoiceMessage(`已确认 ${files.length} 份文档，开始逐份整理；不会读取未勾选的文件。`);
     void processBatch(files);
   }
 
@@ -443,14 +530,104 @@ export default function OrganizeWorkspace() {
     directFileRef.current?.click();
   }
 
-  function openFolderPicker() {
+  function startVoiceInput() {
+    if (!ensureFictionalDataConfirmed()) return;
+    const browserWindow = window as LocalAccessWindow;
+    const Recognition = browserWindow.SpeechRecognition || browserWindow.webkitSpeechRecognition;
+    if (!Recognition) {
+      setError("当前浏览器不支持网页语音识别，请使用最新版Chrome或Edge，或直接输入文字。");
+      return;
+    }
+
+    setError("");
+    setStatus("");
+    const recognition = new Recognition();
+    recognition.lang = "zh-CN";
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      const result = event.results[event.results.length - 1];
+      const transcript = result?.[0]?.transcript?.trim() ?? "";
+      if (!transcript) return;
+      setQuery(transcript);
+      setAgentStage("permission_required");
+      setVoiceMessage(`我听到：“${transcript}”。下一步请你授权对应的文件夹；我无法也不会绕过系统权限进入桌面。`);
+      setStatus("语音需求已识别：请授权文件夹或选择具体文档");
+    };
+    recognition.onerror = (event) => {
+      if (event.error !== "aborted") {
+        setError(event.error === "not-allowed"
+          ? "麦克风权限未开启。你可以在浏览器设置中允许麦克风，或继续使用文字输入。"
+          : "没有识别到清晰语音，请重试或直接输入文字。");
+      }
+    };
+    recognition.onend = () => {
+      setIsListening(false);
+      voiceRecognitionRef.current = null;
+    };
+    voiceRecognitionRef.current = recognition;
+    setIsListening(true);
+    setVoiceMessage("正在听，请说出文件夹名称和需要整理的范围……");
+    setAgentStage("intent_ready");
+    recognition.start();
+  }
+
+  function stopVoiceInput() {
+    voiceRecognitionRef.current?.stop();
+    setIsListening(false);
+  }
+
+  function handleAuthorizedFiles(files: LocalFile[], scopeName: string) {
+    const supported = files.filter((file) => supportedFilePattern.test(file.name)).slice(0, 50);
+    setAuthorizedScopeName(scopeName);
+    if (supported.length === 0) {
+      setFoundFiles([]);
+      setStatus("");
+      setError("授权范围内没有找到可读取的 Word、TXT 或 Markdown 文档。");
+      setAgentStage("permission_required");
+      return;
+    }
+
+    const extractedTerm = extractSearchTerm(query);
+    const term = normalizeSearchText(extractedTerm);
+    const matched = term
+      ? supported.filter((file) => normalizeSearchText(getLocalPath(file)).includes(term))
+      : [];
+    const visibleFiles = matched.length > 0 ? matched : supported;
+
+    prepareBatch(
+      visibleFiles,
+      matched.length > 0
+        ? `已在“${scopeName}”中找到 ${matched.length} 份匹配文档，请确认要整理哪几份`
+        : `未精确匹配“${extractedTerm || query.trim()}”，已列出“${scopeName}”中的 ${supported.length} 份可读取文档，请人工确认`,
+    );
+  }
+
+  async function openFolderPicker() {
     if (!ensureFictionalDataConfirmed()) return;
     if (!query.trim()) {
       setError("请先输入要查找的文档或文件夹名称。");
       return;
     }
     setError("");
+    setAgentStage("permission_required");
+    setVoiceMessage("请在系统窗口中选择你刚才提到的文件夹。只有获得授权后，我才能列出其中的文档。");
     setStatus("请在系统窗口中选择允许记案助手查找的文件夹");
+    const directoryPicker = (window as LocalAccessWindow).showDirectoryPicker;
+    if (directoryPicker) {
+      try {
+        const directory = await directoryPicker({ mode: "read" });
+        setStatus(`已获“${directory.name}”读取授权，正在列出支持的文档`);
+        const files = await collectDirectoryHandleFiles(directory);
+        handleAuthorizedFiles(files, directory.name);
+        return;
+      } catch (caught) {
+        if (caught instanceof DOMException && caught.name === "AbortError") {
+          setStatus("你已取消文件夹授权；未读取任何文件。");
+          return;
+        }
+      }
+    }
     folderInputRef.current?.click();
   }
 
@@ -461,6 +638,7 @@ export default function OrganizeWorkspace() {
       return;
     }
     setError("");
+    setAgentStage("permission_required");
     setStatus("请选择一个或多个允许记案助手读取的教学文档");
     documentSearchInputRef.current?.click();
   }
@@ -474,34 +652,8 @@ export default function OrganizeWorkspace() {
   function handleFolderSelection(event: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files ?? []) as LocalFile[];
     event.target.value = "";
-    const supported = files.filter((file) => supportedFilePattern.test(file.name));
-    if (supported.length === 0) {
-      setFoundFiles([]);
-      setStatus("");
-      setError("没有找到可读取的 Word、TXT 或 Markdown 文档。");
-      return;
-    }
-
-    if (supported.length === 1) {
-      setFoundFiles([]);
-      void organizeFile(supported[0]);
-      return;
-    }
-
-    const extractedTerm = extractSearchTerm(query);
-    const term = normalizeSearchText(extractedTerm);
-    const matched = supported.filter((file) =>
-      normalizeSearchText(getLocalPath(file)).includes(term),
-    );
-
-    const visibleFiles = matched.length > 0 ? matched : supported;
-
-    prepareBatch(
-      visibleFiles,
-      matched.length > 0
-        ? `已在授权内容中找到 ${matched.length} 份匹配文档，可勾选后批量整理`
-        : `没有精确匹配“${extractedTerm}”，已列出授权范围内 ${supported.length} 份可读取文档`,
-    );
+    const inferredScope = files[0]?.webkitRelativePath?.split("/")[0] || "已选择内容";
+    handleAuthorizedFiles(files, inferredScope);
   }
 
   function handleDragEnter(event: DragEvent<HTMLElement>) {
@@ -714,30 +866,61 @@ export default function OrganizeWorkspace() {
               <span className="method-icon ai-icon" aria-hidden="true">AI</span>
             </div>
             <div className="method-copy">
-              <h2>AI 自动抓取</h2>
-              <p>网页无法擅自进入整台电脑；你授权一个文件夹后，记案助手会按名称查找其中的文档。</p>
+              <h2>AI 主动整理</h2>
+              <p>用语音或文字告诉AI目标；你授权文件夹后，它会列出候选文档，并在你确认具体文件后开始整理。</p>
             </div>
             <div className="ai-query">
-              <label htmlFor="document-query">告诉记案助手你要整理的文档或文件夹</label>
+              <div className="voice-query-heading">
+                <label htmlFor="document-query">告诉记案助手你要整理的文档或文件夹</label>
+                <button
+                  className={`voice-input-button${isListening ? " listening" : ""}`}
+                  type="button"
+                  onClick={isListening ? stopVoiceInput : startVoiceInput}
+                  disabled={isProcessing || !voiceSupported}
+                  aria-pressed={isListening}
+                  aria-label={isListening ? "停止语音输入" : "开始语音输入"}
+                >
+                  <span aria-hidden="true">{isListening ? "■" : "●"}</span>
+                  {isListening ? "停止" : voiceSupported ? "语音输入" : "不支持语音"}
+                </button>
+              </div>
               <textarea
                 id="document-query"
                 rows={3}
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="例如：我想整理“记案助手_5份标准演示案例”中的文档。"
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setAgentStage(event.target.value.trim() ? "permission_required" : "idle");
+                  setVoiceMessage(event.target.value.trim() ? "需求已记录。下一步需要你授权文件夹或选择具体文档。" : "");
+                }}
+                disabled={isProcessing}
+                aria-describedby="voice-privacy-note"
+                placeholder="例如：请帮我整理桌面上“记案助手_5份标准演示案例”文件夹中的访谈记录。"
               />
+              <p className="voice-privacy-note" id="voice-privacy-note">语音识别由当前浏览器提供，部分浏览器可能把音频发送给其语音服务；记案助手不保存录音。</p>
             </div>
+            {(agentStage !== "idle" || voiceMessage) && (
+              <div className="agent-guidance" aria-live="polite">
+                <ol className="agent-steps">
+                  <li className={agentStage !== "idle" ? "active" : ""}><b>1</b><span>理解需求</span></li>
+                  <li className={["permission_required", "selection_required", "processing", "completed"].includes(agentStage) ? "active" : ""}><b>2</b><span>授权范围</span></li>
+                  <li className={["selection_required", "processing", "completed"].includes(agentStage) ? "active" : ""}><b>3</b><span>确认文件</span></li>
+                </ol>
+                {voiceMessage && <p>{voiceMessage}</p>}
+                {authorizedScopeName && <small>当前授权范围：{authorizedScopeName}</small>}
+              </div>
+            )}
             <input ref={documentSearchInputRef} className="file-input" type="file" multiple accept=".docx,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown" onChange={handleFolderSelection} />
             <input ref={folderInputRef} className="file-input" type="file" multiple accept=".docx,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown" onChange={handleFolderSelection} />
             <div className="ai-picker-actions">
               <button className="method-button dark-button" type="button" onClick={openDocumentSearchPicker} disabled={isProcessing}>
                 <span>选择文档（支持多选）</span><span aria-hidden="true">＋</span>
               </button>
-              <button className="method-button folder-button" type="button" onClick={openFolderPicker} disabled={isProcessing}>
-                <span>选择整个文件夹</span><span aria-hidden="true">→</span>
+              <button className="method-button folder-button" type="button" onClick={() => void openFolderPicker()} disabled={isProcessing}>
+                <span>授权文件夹并查找</span><span aria-hidden="true">→</span>
               </button>
             </div>
-            <p className="permission-note"><span aria-hidden="true">○</span>文件夹选择不可用时，请改用“选择文档”；只读取你主动选择的内容</p>
+            <p className="permission-note"><span aria-hidden="true">○</span>不会自动读取桌面；只列出你授权范围内的文件，最终整理前必须再次确认</p>
           </article>
         </div>
 
@@ -752,9 +935,9 @@ export default function OrganizeWorkspace() {
           <section className="found-documents" aria-labelledby="found-title">
             <div className="batch-heading">
               <div>
-                <p className="eyebrow">已获授权 · 批量整理</p>
+                <p className="eyebrow">已获授权 · 等待用户确认</p>
                 <h2 id="found-title">已选择 {selectedFileIds.length} / {foundFiles.length} 份文档</h2>
-                <p>每份文件独立生成草稿，不会自动合并或保存；每批最多10份。</p>
+                <p>请确认具体文件后再开始；未勾选的文件不会读取正文或发送给AI。每批最多10份。</p>
               </div>
               <div className="batch-controls">
                 <button
@@ -919,6 +1102,13 @@ export default function OrganizeWorkspace() {
                       ) : <p>本次没有取得可直接引用的知识片段。</p>}
                     </div>
                     <p className="supervision-note">{draft.supervisionAdvice.note}</p>
+                    {draft.supervisionAdvice.reflection && (
+                      <div className={`inline-reflection ${draft.supervisionAdvice.reflection.status}`}>
+                        <strong>AI生成后自检 · {draft.supervisionAdvice.reflection.status === "passed" ? "通过" : draft.supervisionAdvice.reflection.status === "emergency" ? "已转人工" : draft.supervisionAdvice.reflection.status === "withheld" ? "草稿已拦截" : "信息有限"}</strong>
+                        <p>{draft.supervisionAdvice.reflection.summary}</p>
+                        <small>{draft.supervisionAdvice.reflection.disclaimer}</small>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <p className="supervision-unavailable">{supervisionError || "当前知识库没有返回足够依据。可前往督导服务补充情境后再次提问。"}</p>

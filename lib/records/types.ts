@@ -47,9 +47,10 @@ export type SupervisionAdvice = {
   answer: string;
   note: string;
   sources: SupervisionSource[];
-  mode: "rag" | "local_retrieval" | "catalog_demo";
+  mode: "rag" | "local_retrieval" | "catalog_demo" | "emergency_handoff" | "reflection_withheld";
   provider: "deepseek" | "local" | "none";
   highRisk: boolean;
+  reflection?: import("@/lib/rag/reflection").AdviceReflection;
   generatedAt: string;
 };
 

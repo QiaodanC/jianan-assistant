@@ -1,4 +1,5 @@
 import manifestJson from "@/knowledge/manifest.json";
+import { isEmergencySituation } from "@/lib/safety/emergency-triage";
 
 export type ContentLevel =
   | "catalog_summary"
@@ -68,9 +69,8 @@ function normalize(value: string) {
 }
 
 export function isHighRiskQuestion(question: string) {
-  return /自杀|自伤|不想活|结束生命|他伤|杀人|伤害别人|虐待|性侵|家暴|家庭暴力|急性发作|精神病性|幻听|妄想|失联|即时危险/.test(
-    question,
-  );
+  return isEmergencySituation(question)
+    || /自杀|自伤|不想活|结束生命|他伤|杀人|伤害别人|虐待|性侵|家暴|家庭暴力|急性发作|精神病性|幻听|妄想|失联|即时危险/.test(question);
 }
 
 export function toRagSource(source: CatalogSource, score?: number): RagSource {

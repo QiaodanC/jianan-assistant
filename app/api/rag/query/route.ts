@@ -8,6 +8,13 @@ import {
   sourcesFromLocalResults,
 } from "@/lib/rag/local-vector-store";
 import { SUPERVISION_SYSTEM_PROMPT } from "@/lib/rag/prompt";
+import {
+  buildEmergencyReflection,
+  buildLimitedReflection,
+  buildWithheldAnswer,
+  reviewGroundedAnswer,
+} from "@/lib/rag/reflection";
+import { buildEmergencyEscalation } from "@/lib/safety/emergency-triage";
 
 export const dynamic = "force-dynamic";
 
@@ -33,19 +40,24 @@ type DeepSeekResponse = {
 type StructuredAnswer = {
   answer?: string;
   used_source_ids?: string[];
+  self_check?: {
+    unsupported_claims?: unknown;
+    information_gaps?: unknown;
+    emergency_signals_found?: unknown;
+  };
 };
 
 function catalogDemo(question: string, note?: string) {
   const sources = searchCatalog(question);
+  const limitation = note ?? "本地向量索引不可用；本次只进行资料目录匹配，不会把目录摘要冒充为全文依据。";
   return Response.json({
     answer: buildCatalogDemoAnswer(question, sources),
-    note:
-      note ??
-      "本地向量索引不可用；本次只进行资料目录匹配，不会把目录摘要冒充为全文依据。",
+    note: limitation,
     sources,
     mode: "catalog_demo",
     provider: "none",
     highRisk: isHighRiskQuestion(question),
+    reflection: buildLimitedReflection(limitation, sources),
   });
 }
 
@@ -55,15 +67,16 @@ function localRetrievalFallback(question: string, note?: string) {
     return catalogDemo(question, note ?? "本地向量库没有检索到足够相关的知识片段。");
   }
 
+  const limitation = note ?? "未调用DeepSeek生成回答；当前只提供检索结果，最终判断仍由社会工作者作出。";
+  const sources = sourcesFromLocalResults(results);
   return Response.json({
     answer: buildLocalRetrievalAnswer(question, results, note),
-    note:
-      note ??
-      "本次已完成本地向量检索，但未调用DeepSeek生成回答；最终判断仍由社会工作者作出。",
-    sources: sourcesFromLocalResults(results),
+    note: limitation,
+    sources,
     mode: "local_retrieval",
     provider: "local",
     highRisk: isHighRiskQuestion(question),
+    reflection: buildLimitedReflection(limitation, sources),
   });
 }
 
@@ -111,6 +124,23 @@ export async function POST(request: Request) {
   if (question.length > 4000) {
     return Response.json({ error: "问题过长，请将情境控制在4000字以内。" }, { status: 400 });
   }
+
+  const emergency = buildEmergencyEscalation(question);
+  if (emergency) {
+    return Response.json({
+      answer:
+        "已识别到可能的紧急情况。AI督导已停止生成常规建议，并将当前情境切换为人工处理。请立即核实当事人与现场人员是否安全，不要等待AI或付费咨询回复。",
+      note:
+        "紧急救援优先：危及人身或公共安全时拨打110；出现急危重症或不确定医疗风险是否可控时拨打120。付费专业督导只能作为后续支持，不能替代紧急服务。",
+      sources: searchCatalog(question),
+      mode: "emergency_handoff",
+      provider: "none",
+      highRisk: true,
+      emergency,
+      reflection: buildEmergencyReflection(),
+    });
+  }
+
   if (!localVectorStatus.isReady) return catalogDemo(question);
 
   const results = searchLocalKnowledge(question);
@@ -143,8 +173,10 @@ ${question}
 本次本地检索片段：
 ${context}
 
-请只输出一个JSON对象，不要使用Markdown代码块。格式必须是：
-{"answer":"使用规定结构写成的中文回答","used_source_ids":["实际使用的资料ID"]}`;
+每一项建议都要在句末使用“[资料ID]”标明依据。不能直接由片段支持的内容应明确写成信息缺口，不得补齐或猜测。
+
+请在输出前做一次自检，并只输出一个JSON对象，不要使用Markdown代码块。格式必须是：
+{"answer":"使用规定结构、带正文内资料ID的中文回答","used_source_ids":["实际使用的资料ID"],"self_check":{"unsupported_claims":["无法由片段支持的陈述；没有则为空数组"],"information_gaps":["仍需补充的信息"],"emergency_signals_found":false}}`;
 
   try {
     const response = await fetch(`${config.baseUrl}/chat/completions`, {
@@ -191,6 +223,24 @@ ${context}
       allowedSourceIds.includes(id),
     );
     const sources = selectUsedSources(requestedIds, retrievedSources);
+    const review = reviewGroundedAnswer({
+      answer: structured.answer,
+      allowedSourceIds,
+      sources: retrievedSources,
+      modelSelfCheck: structured.self_check,
+    });
+
+    if (!review.accepted) {
+      return Response.json({
+        answer: buildWithheldAnswer(review.reflection),
+        note: "生成后自检未通过：AI草稿没有进入正式显示区。请补充资料或交由人工督导复核。",
+        sources,
+        mode: "reflection_withheld",
+        provider: "deepseek",
+        highRisk: isHighRiskQuestion(question),
+        reflection: review.reflection,
+      });
+    }
 
     return Response.json({
       answer: appendVerifiedSources(structured.answer, sources),
@@ -201,6 +251,7 @@ ${context}
       mode: "rag",
       provider: "deepseek",
       highRisk: isHighRiskQuestion(question),
+      reflection: review.reflection,
     });
   } catch (error) {
     console.error("DeepSeek RAG request error", error);

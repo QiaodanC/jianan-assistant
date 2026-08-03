@@ -2,6 +2,15 @@
 
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import {
+  buildEmergencyReflection,
+  type AdviceReflection,
+} from "@/lib/rag/reflection";
+import {
+  buildEmergencyEscalation,
+  EMERGENCY_SITUATIONS,
+  type EmergencyEscalation,
+} from "@/lib/safety/emergency-triage";
 
 type Source = {
   id: string;
@@ -20,7 +29,9 @@ type Message = {
   note?: string;
   sources?: Source[];
   loading?: boolean;
-  mode?: "rag" | "local_retrieval" | "catalog_demo";
+  mode?: "rag" | "local_retrieval" | "catalog_demo" | "emergency_handoff" | "reflection_withheld";
+  emergency?: EmergencyEscalation;
+  reflection?: AdviceReflection;
 };
 
 type KnowledgeStatus = {
@@ -45,12 +56,110 @@ const histories = [
   { title: "如何设置专业边界", time: "待测试" },
 ];
 
+const professionalSupervisorPhone = process.env.NEXT_PUBLIC_PROFESSIONAL_SUPERVISOR_PHONE?.trim() ?? "";
+const professionalSupervisorPhoneHref = professionalSupervisorPhone
+  ? `tel:${professionalSupervisorPhone.replace(/[^\d+]/g, "")}`
+  : "";
+const professionalSupervisionBookingUrl = process.env.NEXT_PUBLIC_PROFESSIONAL_SUPERVISION_BOOKING_URL?.trim() ?? "";
+
+function EmergencyHandoffCard({
+  emergency,
+  onConsultationUnavailable,
+}: {
+  emergency: EmergencyEscalation;
+  onConsultationUnavailable: () => void;
+}) {
+  return (
+    <section className="emergency-handoff" aria-label="紧急情况人工转介">
+      <div className="emergency-handoff-heading">
+        <span aria-hidden="true">!</span>
+        <div>
+          <strong>可能存在即时危险 · 已转人工</strong>
+          <p>AI已停止给出常规督导建议。请先确认当事人、同行人员和你自己的安全。</p>
+        </div>
+      </div>
+      <ul>
+        {emergency.situations.map((situation) => (
+          <li key={situation.id}>
+            <strong>{situation.title}</strong>
+            <span>{situation.description}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="emergency-instruction">{emergency.emergencyInstruction}</p>
+      <div className="emergency-actions">
+        <a className="emergency-call police" href="tel:110">
+          <span>拨打 110</span>
+          <small>人身、公共安全或暴力事件</small>
+        </a>
+        <a className="emergency-call medical" href="tel:120">
+          <span>拨打 120</span>
+          <small>急危重症或医疗风险不确定</small>
+        </a>
+        {professionalSupervisorPhoneHref ? (
+          <a className="paid-supervision-action" href={professionalSupervisorPhoneHref}>
+            <span>电话联系专业督导</span>
+            <small>{professionalSupervisorPhone} · 付费咨询</small>
+          </a>
+        ) : professionalSupervisionBookingUrl ? (
+          <a className="paid-supervision-action" href={professionalSupervisionBookingUrl} target="_blank" rel="noreferrer">
+            <span>预约专业督导</span>
+            <small>付费咨询 · 新窗口打开</small>
+          </a>
+        ) : (
+          <button className="paid-supervision-action" type="button" onClick={onConsultationUnavailable}>
+            <span>联系专业督导</span>
+            <small>付费咨询 · 测试版入口</small>
+          </button>
+        )}
+      </div>
+      <p className="commercial-boundary">付费咨询只用于后续专业支持，不能替代110、120、机构值班人员或现场危机处置。</p>
+    </section>
+  );
+}
+
+function ReflectionCard({ reflection }: { reflection: AdviceReflection }) {
+  const statusLabel = {
+    passed: "自检通过",
+    limited: "信息有限",
+    withheld: "草稿已拦截",
+    emergency: "已转人工",
+  }[reflection.status];
+
+  return (
+    <details className={`reflection-card ${reflection.status}`} open={reflection.status !== "passed"}>
+      <summary>
+        <span aria-hidden="true">检</span>
+        <strong>AI 生成后自检</strong>
+        <b>{statusLabel}</b>
+      </summary>
+      <p>{reflection.summary}</p>
+      <ul>
+        {reflection.checks.map((check) => (
+          <li key={check.id} className={check.passed ? "passed" : "attention"}>
+            <span aria-hidden="true">{check.passed ? "✓" : "!"}</span>
+            <div><strong>{check.label}</strong><small>{check.detail}</small></div>
+          </li>
+        ))}
+      </ul>
+      {reflection.informationGaps.length > 0 && (
+        <div className="reflection-gaps">
+          <strong>仍需补充的信息</strong>
+          <p>{reflection.informationGaps.join("；")}</p>
+        </div>
+      )}
+      <p className="reflection-disclaimer">{reflection.disclaimer}</p>
+    </details>
+  );
+}
+
 export default function SupervisionChat() {
   const [messages, setMessages] = useState<Message[]>(createInitialMessages);
   const [draft, setDraft] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [activeTopic, setActiveTopic] = useState<string | null>(histories[0].title);
   const [conversationNotice, setConversationNotice] = useState("");
+  const [consultationNotice, setConsultationNotice] = useState("");
   const [knowledgeStatus, setKnowledgeStatus] = useState<KnowledgeStatus>({
     mode: "checking",
     label: "正在检查知识库",
@@ -93,6 +202,8 @@ export default function SupervisionChat() {
     if (!content || isSending) return;
 
     setConversationNotice("");
+    setConsultationNotice("");
+    const localEmergency = buildEmergencyEscalation(content);
 
     const nextId = Date.now();
     const pendingId = nextId + 1;
@@ -107,7 +218,7 @@ export default function SupervisionChat() {
       {
         id: pendingId,
         role: "assistant",
-        text: "正在检索相关资料",
+        text: localEmergency ? "已识别到紧急线索，正在切换人工处理" : "正在检索相关资料",
         loading: true,
       },
     ]);
@@ -124,7 +235,10 @@ export default function SupervisionChat() {
         answer?: string;
         note?: string;
         sources?: Source[];
-        mode?: "rag" | "local_retrieval" | "catalog_demo";
+        mode?: "rag" | "local_retrieval" | "catalog_demo" | "emergency_handoff" | "reflection_withheld";
+        highRisk?: boolean;
+        emergency?: EmergencyEscalation;
+        reflection?: AdviceReflection;
         error?: string;
       };
 
@@ -142,16 +256,19 @@ export default function SupervisionChat() {
                 note: payload.note,
                 sources: payload.sources,
                 mode: payload.mode,
+                emergency: payload.emergency,
+                reflection: payload.reflection,
               }
             : message,
         ),
       );
 
       if (payload.mode === "catalog_demo" || payload.mode === "local_retrieval") {
+        const statusMode = payload.mode;
         setKnowledgeStatus((current) => ({
           ...current,
-          mode: payload.mode!,
-          label: payload.mode === "local_retrieval" ? "本地向量库已就绪" : "资料目录演示",
+          mode: statusMode,
+          label: statusMode === "local_retrieval" ? "本地向量库已就绪" : "资料目录演示",
         }));
       }
     } catch {
@@ -161,8 +278,13 @@ export default function SupervisionChat() {
             ? {
                 id: pendingId,
                 role: "assistant",
-                text: "当前暂时无法完成资料检索。请稍后再试；如果情境涉及即时危险，请不要等待AI回复，应立即按照机构危机流程进行人工处理。",
+                text: localEmergency
+                  ? "已识别到可能的紧急情况。即使资料检索失败，也不要等待AI回复；请立即转人工并启动机构危机流程。"
+                  : "当前暂时无法完成资料检索。请稍后再试；如果情境涉及即时危险，请不要等待AI回复，应立即按照机构危机流程进行人工处理。",
                 note: "AI督导仅提供辅助建议，不替代专业督导、紧急服务或社工的最终判断。",
+                mode: localEmergency ? "emergency_handoff" : undefined,
+                emergency: localEmergency ?? undefined,
+                reflection: localEmergency ? buildEmergencyReflection() : undefined,
               }
             : message,
         ),
@@ -188,6 +310,7 @@ export default function SupervisionChat() {
     setMessages(createInitialMessages(Date.now()));
     setDraft("");
     setActiveTopic(null);
+    setConsultationNotice("");
     setConversationNotice("已新建督导对话，请输入一个完全虚构的个案情境。");
     window.requestAnimationFrame(() => composerRef.current?.focus());
   }
@@ -263,7 +386,16 @@ export default function SupervisionChat() {
                   {message.mode === "catalog_demo" && <span className="answer-mode">资料目录演示 · 非全文RAG</span>}
                   {message.mode === "local_retrieval" && <span className="answer-mode local">本地向量检索 · DeepSeek待连接</span>}
                   {message.mode === "rag" && <span className="answer-mode connected">本地向量检索 · DeepSeek回答</span>}
+                  {message.mode === "emergency_handoff" && <span className="answer-mode emergency">已停止常规AI建议 · 转人工</span>}
+                  {message.mode === "reflection_withheld" && <span className="answer-mode withheld">自检未通过 · AI草稿已隐藏</span>}
                   {message.note && <div className="supervision-note">{message.note}</div>}
+                  {message.emergency && (
+                    <EmergencyHandoffCard
+                      emergency={message.emergency}
+                      onConsultationUnavailable={() => setConsultationNotice("公开测试版尚未配置正式的专业督导服务电话或预约链接。请先联系本机构值班督导；如有即时危险，请直接拨打110或120。")}
+                    />
+                  )}
+                  {message.reflection && <ReflectionCard reflection={message.reflection} />}
                   {message.sources && message.sources.length > 0 && (
                     <div className="message-sources">
                       <span>本次实际检索的资料</span>
@@ -296,6 +428,7 @@ export default function SupervisionChat() {
         </div>
 
         <form className="chat-composer" onSubmit={handleSubmit}>
+          {consultationNotice && <p className="consultation-notice" role="status">{consultationNotice}</p>}
           <div className="composer-box">
             <textarea
               ref={composerRef}
@@ -314,6 +447,14 @@ export default function SupervisionChat() {
             </div>
           </div>
           <p>AI 督导仅提供辅助建议，不替代正式督导、专业转介与社工的最终判断。</p>
+          <details className="emergency-reference">
+            <summary>哪些情况会立即转人工？</summary>
+            <ul>
+              {EMERGENCY_SITUATIONS.map((situation) => (
+                <li key={situation.id}><strong>{situation.title}</strong><span>{situation.description}</span></li>
+              ))}
+            </ul>
+          </details>
         </form>
       </section>
     </main>
