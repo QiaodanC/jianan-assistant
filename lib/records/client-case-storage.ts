@@ -88,3 +88,11 @@ export function readPendingCaseRecord() {
 export function clearPendingCaseRecord() {
   window.localStorage.removeItem(PENDING_CASE_SAVE_KEY);
 }
+
+export function clearAllLocalCaseData() {
+  if (typeof window === "undefined") return;
+  window.localStorage.removeItem(SAVED_CASES_KEY);
+  window.localStorage.removeItem(CASE_FOLDERS_KEY);
+  window.localStorage.removeItem(PENDING_CASE_SAVE_KEY);
+  window.dispatchEvent(new Event("jianan-case-storage"));
+}

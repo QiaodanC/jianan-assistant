@@ -3291,6 +3291,131 @@ a {
   white-space: pre-wrap;
 }
 
+.saved-preview-title-input,
+.saved-record-preview textarea {
+  width: 100%;
+  border: 1px solid rgba(79, 104, 71, 0.3);
+  border-radius: 10px;
+  outline: 0;
+  background: #fffefb;
+  color: var(--ink);
+  font-family: SimSun, "Songti SC", serif;
+}
+
+.saved-preview-title-input {
+  min-height: 49px;
+  margin: 0 0 8px;
+  padding: 9px 11px;
+  font-size: 20px;
+}
+
+.saved-record-preview textarea {
+  min-height: 118px;
+  padding: 10px 11px;
+  resize: vertical;
+  font-size: 10px;
+  line-height: 1.75;
+}
+
+.saved-preview-title-input:focus,
+.saved-record-preview textarea:focus {
+  border-color: var(--grass-dark);
+  box-shadow: 0 0 0 3px rgba(79, 104, 71, 0.08);
+}
+
+.saved-preview-actions {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.saved-preview-actions button {
+  min-height: 38px;
+  padding: 0 13px;
+  border: 1px solid var(--grass-dark);
+  border-radius: 10px;
+  background: var(--grass-dark);
+  color: var(--paper);
+  font: 10px SimSun, "Songti SC", serif;
+  cursor: pointer;
+}
+
+.saved-preview-actions button.secondary {
+  background: transparent;
+  color: var(--grass-dark);
+}
+
+.saved-preview-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.saved-record-notice,
+.saved-record-error {
+  margin: 11px 0 0 !important;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: #edf3e8;
+  color: var(--grass-dark) !important;
+  letter-spacing: 0 !important;
+}
+
+.saved-record-error {
+  background: #fae7e1;
+  color: #8b4338 !important;
+}
+
+.saved-record-preview .preview-summary textarea {
+  min-height: 145px;
+}
+
+.saved-record-structured,
+.saved-supervision-details {
+  margin-top: 18px;
+  border: 1px solid rgba(79, 104, 71, 0.16);
+  border-radius: 12px;
+  background: rgba(239, 243, 233, 0.5);
+}
+
+.saved-record-structured > summary,
+.saved-supervision-details > summary {
+  padding: 13px 14px;
+  color: var(--grass-dark);
+  font-size: 10px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.saved-record-structured-grid,
+.saved-supervision-details > p,
+.saved-supervision-details > ul,
+.saved-source-heading {
+  margin: 0 13px 13px;
+}
+
+.saved-record-section {
+  padding: 2px 0 9px;
+  border-top: 1px solid rgba(79, 104, 71, 0.1);
+}
+
+.saved-record-section > p {
+  color: #7f857d;
+  font-size: 10px;
+}
+
+.saved-record-section > ul,
+.saved-supervision-details > ul {
+  margin-top: 4px;
+}
+
+.saved-source-heading {
+  display: block;
+  color: var(--grass-dark);
+  font-size: 10px;
+  font-weight: 400;
+}
+
 .create-folder-dialog input {
   width: 100%;
   min-height: 46px;
@@ -3593,7 +3718,8 @@ a {
 
 .account-primary-button,
 .settings-save-button,
-.account-logout-button {
+.account-logout-button,
+.account-clear-button {
   min-height: 45px;
   border: 0;
   border-radius: 12px;
@@ -3794,6 +3920,19 @@ a {
   background: transparent;
   color: #9b4c47;
   font-size: 11px;
+}
+
+.account-clear-button {
+  width: 100%;
+  min-height: 42px;
+  margin-top: 9px;
+  border: 0;
+  background: transparent;
+  color: #7f6d69;
+  font: 10px SimSun, "Songti SC", serif;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 /* Public user-testing homepage */

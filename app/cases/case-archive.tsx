@@ -11,7 +11,7 @@ import {
   writeSavedCaseRecord,
   writeUserCaseFolders,
 } from "@/lib/records/client-case-storage";
-import type { SavedCaseRecord, UserCaseFolder } from "@/lib/records/types";
+import type { RecordDraft, SavedCaseRecord, UserCaseFolder } from "@/lib/records/types";
 
 type ArchiveFile = {
   name: string;
@@ -46,6 +46,17 @@ type LocationPath = {
 type ArchiveView = "all" | "recent" | "closed";
 type SaveMode = "existing" | "new" | null;
 type FolderKind = UserCaseFolder["kind"];
+type EditableDraftListKey = "clientStatements" | "socialWorkerObservations" | "needs" | "strengthsResources" | "actionsTaken" | "nextPlan" | "itemsToVerify";
+
+const savedRecordSections: Array<{ key: EditableDraftListKey; title: string }> = [
+  { key: "clientStatements", title: "服务对象陈述" },
+  { key: "socialWorkerObservations", title: "社工观察" },
+  { key: "needs", title: "需求与困难" },
+  { key: "strengthsResources", title: "优势与资源" },
+  { key: "actionsTaken", title: "已采取行动" },
+  { key: "nextPlan", title: "下一步计划" },
+  { key: "itemsToVerify", title: "待核实事项" },
+];
 
 const folderKindLabels: Record<FolderKind, string> = {
   community: "社区",
@@ -182,6 +193,11 @@ export default function CaseArchive() {
   const [saveMode, setSaveMode] = useState<SaveMode>(null);
   const [saveSuccess, setSaveSuccess] = useState("");
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [savedEditDraft, setSavedEditDraft] = useState<RecordDraft | null>(null);
+  const [isEditingSavedRecord, setIsEditingSavedRecord] = useState(false);
+  const [savedRecordNotice, setSavedRecordNotice] = useState("");
+  const [savedRecordError, setSavedRecordError] = useState("");
+  const [isDownloadingSavedRecord, setIsDownloadingSavedRecord] = useState(false);
 
   useEffect(() => {
     const refresh = () => {
@@ -235,6 +251,7 @@ export default function CaseArchive() {
     ? visibleSavedRecords.filter((record) => record.draft.caseTitle.toLocaleLowerCase("zh-CN").includes(normalizedUserQuery))
     : visibleSavedRecords;
   const nextKind = nextFolderKind(activeUserFolder);
+  const displayedSavedPreviewDraft = savedEditDraft ?? savedPreview?.draft ?? null;
 
   const title = view === "recent"
     ? "最近查看"
@@ -335,6 +352,109 @@ export default function CaseArchive() {
     setQuery("");
     setPreview(null);
     setSavedPreview(null);
+  }
+
+  function openSavedRecord(record: SavedCaseRecord) {
+    setSavedPreview(record);
+    setSavedEditDraft(structuredClone(record.draft));
+    setIsEditingSavedRecord(false);
+    setSavedRecordNotice("");
+    setSavedRecordError("");
+  }
+
+  function closeSavedRecord() {
+    setSavedPreview(null);
+    setSavedEditDraft(null);
+    setIsEditingSavedRecord(false);
+    setSavedRecordNotice("");
+    setSavedRecordError("");
+  }
+
+  function updateSavedRecordText(key: "caseTitle" | "interviewSummary", value: string) {
+    setSavedEditDraft((current) => current ? { ...current, [key]: value } : current);
+  }
+
+  function updateSavedRecordList(key: EditableDraftListKey, value: string) {
+    setSavedEditDraft((current) => current ? {
+      ...current,
+      [key]: value.split("\n").map((item) => item.trim()).filter(Boolean),
+    } : current);
+  }
+
+  function startEditingSavedRecord() {
+    if (!savedPreview) return;
+    setSavedEditDraft(structuredClone(savedPreview.draft));
+    setIsEditingSavedRecord(true);
+    setSavedRecordNotice("正在编辑人工可确认内容；风险提示、量表建议、RAG来源和AI督导建议保持只读。");
+    setSavedRecordError("");
+  }
+
+  function cancelSavedRecordEditing() {
+    if (savedPreview) setSavedEditDraft(structuredClone(savedPreview.draft));
+    setIsEditingSavedRecord(false);
+    setSavedRecordNotice("已取消本次修改。");
+    setSavedRecordError("");
+  }
+
+  function saveSavedRecordEditing() {
+    if (!savedPreview || !savedEditDraft) return;
+    const normalizedDraft: RecordDraft = {
+      ...savedEditDraft,
+      caseTitle: savedEditDraft.caseTitle.trim(),
+      interviewSummary: savedEditDraft.interviewSummary.trim(),
+      clientStatements: savedEditDraft.clientStatements.map((item) => item.trim()).filter(Boolean),
+      socialWorkerObservations: savedEditDraft.socialWorkerObservations.map((item) => item.trim()).filter(Boolean),
+      needs: savedEditDraft.needs.map((item) => item.trim()).filter(Boolean),
+      strengthsResources: savedEditDraft.strengthsResources.map((item) => item.trim()).filter(Boolean),
+      actionsTaken: savedEditDraft.actionsTaken.map((item) => item.trim()).filter(Boolean),
+      nextPlan: savedEditDraft.nextPlan.map((item) => item.trim()).filter(Boolean),
+      itemsToVerify: savedEditDraft.itemsToVerify.map((item) => item.trim()).filter(Boolean),
+    };
+    if (!normalizedDraft.caseTitle || !normalizedDraft.interviewSummary) {
+      setSavedRecordError("个案标题和访谈摘要不能为空，请补充后再保存。");
+      return;
+    }
+    const nextRecord: SavedCaseRecord = {
+      ...savedPreview,
+      savedAt: new Date().toISOString(),
+      draft: normalizedDraft,
+    };
+    writeSavedCaseRecord(nextRecord);
+    setSavedRecords((current) => [nextRecord, ...current.filter((item) => item.id !== nextRecord.id)]);
+    setSavedPreview(nextRecord);
+    setSavedEditDraft(structuredClone(normalizedDraft));
+    setIsEditingSavedRecord(false);
+    setSavedRecordError("");
+    setSavedRecordNotice("修改已保存到当前浏览器；仍为“AI草稿·待社工确认”。");
+  }
+
+  async function downloadSavedRecord() {
+    if (!savedPreview || !displayedSavedPreviewDraft) return;
+    setSavedRecordError("");
+    setIsDownloadingSavedRecord(true);
+    try {
+      const response = await fetch("/api/records/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceFile: savedPreview.sourceFile, draft: displayedSavedPreviewDraft }),
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error ?? "暂时无法生成Word文档。");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${displayedSavedPreviewDraft.caseTitle.replace(/[\\/:*?"<>|]/g, "_") || "个案记录"}_AI草稿.docx`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setSavedRecordNotice("Word草稿已生成，请继续由社工人工核对。");
+    } catch (caught) {
+      setSavedRecordError(caught instanceof Error ? caught.message : "暂时无法生成Word文档。");
+    } finally {
+      setIsDownloadingSavedRecord(false);
+    }
   }
 
   function createFolder(event: FormEvent<HTMLFormElement>) {
@@ -532,7 +652,7 @@ export default function CaseArchive() {
                     </button>
                   ))}
                   {displayedSavedRecords.map((record) => (
-                    <button className="archive-file-card saved-record-card" type="button" key={record.id} onClick={() => setSavedPreview(record)}>
+                    <button className="archive-file-card saved-record-card" type="button" key={record.id} onClick={() => openSavedRecord(record)}>
                       <span className="file-mark">AI</span>
                       <span><strong>{record.draft.caseTitle}</strong><small>个案记录＋标准化评估分析＋AI督导建议</small><em>待社工确认 · {new Date(record.savedAt).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })}</em></span>
                       <i aria-hidden="true">···</i>
@@ -611,26 +731,54 @@ export default function CaseArchive() {
         </aside>
       )}
 
-      {savedPreview && (
+      {savedPreview && displayedSavedPreviewDraft && (
         <aside className="file-preview saved-record-preview" aria-label="已保存的AI个案记录预览">
-          <button className="preview-close" type="button" onClick={() => setSavedPreview(null)} aria-label="关闭预览">×</button>
+          <button className="preview-close" type="button" onClick={closeSavedRecord} aria-label="关闭预览">×</button>
           <span className="preview-mark" aria-hidden="true">AI</span>
           <p>AI草稿 · 待社工确认</p>
-          <h2>{savedPreview.draft.caseTitle}</h2>
-          <small>保存于 {folderPath(savedPreview.folderId, userFolders)} · {new Date(savedPreview.savedAt).toLocaleString("zh-CN")}</small>
-          <div className="preview-summary">{savedPreview.draft.interviewSummary}</div>
+          {isEditingSavedRecord
+            ? <input className="saved-preview-title-input" aria-label="已保存记录标题" value={displayedSavedPreviewDraft.caseTitle} onChange={(event) => updateSavedRecordText("caseTitle", event.target.value)} />
+            : <h2>{displayedSavedPreviewDraft.caseTitle}</h2>}
+          <small>最后保存于 {folderPath(savedPreview.folderId, userFolders)} · {new Date(savedPreview.savedAt).toLocaleString("zh-CN")}</small>
+          <div className="saved-preview-actions">
+            {isEditingSavedRecord ? <>
+              <button type="button" onClick={saveSavedRecordEditing}>保存修改</button>
+              <button type="button" className="secondary" onClick={cancelSavedRecordEditing}>取消编辑</button>
+            </> : <button type="button" onClick={startEditingSavedRecord}>编辑记录</button>}
+            <button type="button" className="secondary" onClick={() => void downloadSavedRecord()} disabled={isDownloadingSavedRecord || isEditingSavedRecord}>{isDownloadingSavedRecord ? "正在生成…" : "下载Word"}</button>
+          </div>
+          {savedRecordNotice && <p className="saved-record-notice" role="status">{savedRecordNotice}</p>}
+          {savedRecordError && <p className="saved-record-error" role="alert">{savedRecordError}</p>}
+          <div className="preview-summary">{isEditingSavedRecord
+            ? <textarea aria-label="已保存记录访谈摘要" value={displayedSavedPreviewDraft.interviewSummary} onChange={(event) => updateSavedRecordText("interviewSummary", event.target.value)} />
+            : displayedSavedPreviewDraft.interviewSummary}</div>
+          <details className="saved-record-structured" open={isEditingSavedRecord ? true : undefined}>
+            <summary>查看结构化个案记录（7部分）</summary>
+            <div className="saved-record-structured-grid">
+              {savedRecordSections.map(({ key, title }) => {
+                const values = displayedSavedPreviewDraft[key];
+                return <section key={key} className="saved-record-section">
+                  <h3>{title}</h3>
+                  {isEditingSavedRecord
+                    ? <textarea aria-label={`已保存记录${title}`} value={values.join("\n")} onChange={(event) => updateSavedRecordList(key, event.target.value)} placeholder="每行填写一条；没有内容时可留空" />
+                    : values.length > 0 ? <ul>{values.map((item, index) => <li key={`${key}-${index}`}>{item}</li>)}</ul> : <p>访谈中未明确提及</p>}
+                </section>;
+              })}
+            </div>
+          </details>
           <h3>风险与评估提示</h3>
-          <p>{savedPreview.draft.riskAssessment.summary}</p>
-          <ul>{savedPreview.draft.riskAssessment.indicators.map((indicator) => <li key={indicator.id}><strong>{indicator.title}：</strong>{indicator.evidence}</li>)}</ul>
+          <p>{displayedSavedPreviewDraft.riskAssessment.summary}</p>
+          <ul>{displayedSavedPreviewDraft.riskAssessment.indicators.map((indicator) => <li key={indicator.id}><strong>{indicator.title}：</strong>{indicator.evidence}</li>)}</ul>
           <h3>建议另行施测</h3>
-          <ul>{savedPreview.draft.riskAssessment.suggestedAssessments.map((scale) => <li key={scale.scaleId}><strong>{scale.abbreviation}：</strong>{scale.reason}</li>)}</ul>
-          {savedPreview.draft.supervisionAdvice && <>
-            <h3>AI督导建议（仅供参考）</h3>
-            <p className="saved-supervision-answer">{savedPreview.draft.supervisionAdvice.answer}</p>
-            <ul>{savedPreview.draft.supervisionAdvice.sources.map((source) => <li key={source.id}><strong>[{source.id}]</strong> {source.title}</li>)}</ul>
-          </>}
+          <ul>{displayedSavedPreviewDraft.riskAssessment.suggestedAssessments.map((scale) => <li key={scale.scaleId}><strong>{scale.abbreviation}：</strong>{scale.reason}</li>)}</ul>
+          {displayedSavedPreviewDraft.supervisionAdvice && <details className="saved-supervision-details">
+            <summary>查看AI督导建议（仅供参考）</summary>
+            <p className="saved-supervision-answer">{displayedSavedPreviewDraft.supervisionAdvice.answer}</p>
+            <strong className="saved-source-heading">本次检索来源</strong>
+            <ul>{displayedSavedPreviewDraft.supervisionAdvice.sources.map((source) => <li key={source.id}><strong>[{source.id}]</strong> {source.title}</li>)}</ul>
+          </details>}
           <div className="preview-boundary">量表尚未逐题施测；本记录不包含自动分数或诊断，必须由社工核对。</div>
-          <button className="preview-open" type="button" onClick={() => setSavedPreview(null)}>完成查看</button>
+          <button className="preview-open" type="button" onClick={closeSavedRecord}>完成查看</button>
         </aside>
       )}
 

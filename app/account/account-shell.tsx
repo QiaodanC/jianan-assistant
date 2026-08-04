@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
+import { clearAllLocalCaseData } from "@/lib/records/client-case-storage";
 
 type Profile = {
   profession: string;
@@ -297,7 +298,8 @@ export default function AccountShell({ children }: { children: ReactNode }) {
   }
 
   function clearLocalAccount() {
-    if (!window.confirm("确定清除当前浏览器中的体验账号吗？个人信息也会一并清除，且无法恢复。")) return;
+    if (!window.confirm("确定清除当前浏览器中的体验账号吗？个人信息、个案目录和已保存记录会一并清除，且无法恢复。")) return;
+    clearAllLocalCaseData();
     window.localStorage.removeItem(ACCOUNT_KEY);
     window.sessionStorage.removeItem(SESSION_KEY);
     setAccount(null);
@@ -306,7 +308,7 @@ export default function AccountShell({ children }: { children: ReactNode }) {
     setPassword("");
     setProfile(emptyProfile);
     setAuthError("");
-    setAuthNotice("本机体验账号已清除，可以重新注册");
+    setAuthNotice("本机体验账号、个案目录和已保存记录已清除，可以重新注册");
   }
 
   function openSettings() {
@@ -460,6 +462,7 @@ export default function AccountShell({ children }: { children: ReactNode }) {
               </section>
 
               <button className="account-logout-button" type="button" onClick={logout}>退出当前账号</button>
+              <button className="account-clear-button" type="button" onClick={clearLocalAccount}>清除本机账号与全部记录</button>
             </div>
           </section>
         </div>

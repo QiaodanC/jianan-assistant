@@ -79,6 +79,8 @@ test("renders the supervision interface", async () => {
   assert.match(emergencyTriageSource, /社工或现场人员安全受威胁/);
   assert.match(reflectionSource, /检测到编造或安全风险/);
   assert.match(reflectionSource, /当前知识库没有足够依据支持确定建议/);
+  assert.match(reflectionSource, /isBenignUnsupportedClaimNote/);
+  assert.match(reflectionSource, /actionableUnsupportedClaims/);
   assert.match(ragRouteSource, /reviewGroundedAnswer/);
   assert.match(ragRouteSource, /reflection_withheld/);
 });
@@ -141,6 +143,11 @@ test("renders case archive navigation with clear empty-state labels", async () =
   assert.match(caseArchiveSource, /标记为已结案/);
   assert.match(caseArchiveSource, /取消已结案/);
   assert.match(caseArchiveSource, /确认整案结案/);
+  assert.match(caseArchiveSource, /编辑记录/);
+  assert.match(caseArchiveSource, /保存修改/);
+  assert.match(caseArchiveSource, /下载Word/);
+  assert.match(caseArchiveSource, /查看结构化个案记录/);
+  assert.match(caseArchiveSource, /查看AI督导建议（仅供参考）/);
 });
 
 test("downloads an editable Word case record with assessment analysis", async () => {
@@ -204,6 +211,8 @@ test("provides a browser-local user-test account and global user settings", asyn
   assert.match(accountShellSource, /界面风格/);
   assert.match(accountShellSource, /只保存在当前浏览器/);
   assert.match(accountShellSource, /打开用户设置/);
+  assert.match(accountShellSource, /清除本机账号与全部记录/);
+  assert.match(accountShellSource, /clearAllLocalCaseData/);
 });
 
 test("does not pretend record organization is available without DeepSeek", async () => {
@@ -266,9 +275,23 @@ test("stops normal AI supervision and returns an emergency handoff", async () =>
   assert.equal(payload.provider, "none");
   assert.equal(payload.emergency.detected, true);
   assert.equal(payload.reflection.status, "emergency");
+  assert.deepEqual(payload.sources, []);
   assert.ok(payload.emergency.situationIds.includes("suicide_or_self_harm"));
   assert.match(payload.answer, /停止生成常规建议/);
   assert.match(payload.note, /110/);
   assert.match(payload.note, /120/);
   assert.match(payload.note, /付费专业督导只能作为后续支持/);
+});
+
+test("does not treat an explicit denial of self-harm as an immediate emergency", async () => {
+  const response = await fetchFromSite("/api/rag/query", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question: "完全虚构记录：案主明确否认自杀想法，也没有计划、工具或近期自伤行为。请问还需要如何复核？" }),
+  });
+  assert.equal(response.status, 200);
+
+  const payload = await response.json();
+  assert.notEqual(payload.mode, "emergency_handoff");
+  assert.notEqual(payload.reflection?.status, "emergency");
 });

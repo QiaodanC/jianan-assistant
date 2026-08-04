@@ -26,7 +26,7 @@ export const EMERGENCY_SITUATIONS: EmergencySituation[] = [
     id: "suicide_or_self_harm",
     title: "自杀或自伤的即时风险",
     description: "出现明确想法、计划、工具、时间点、告别行为，或正在实施自伤。",
-    pattern: /自杀|自伤|不想活|结束生命|去死|轻生|割腕|跳楼|服药过量|已有计划|准备好(?:了)?(?:刀|药|绳)|正在实施/,
+    pattern: /自杀|自伤|不想活|结束生命|去死|轻生|割腕|跳楼|服药过量|已有计划|具体计划|(?:已经|已|正在)?准备(?:好|了)?(?:刀|药|绳)|正在实施/,
   },
   {
     id: "violence_to_others",
@@ -66,8 +66,18 @@ export const EMERGENCY_SITUATIONS: EmergencySituation[] = [
   },
 ];
 
+const NEGATED_RISK_CLAUSES = [
+  /(?:明确|已经|已|曾经|曾)?(?:否认|没有|无|未发现|未提及|不存在|并未|从未|不曾)[^，。；！？]{0,20}(?:自杀|自伤|不想活|结束生命|去死|轻生|割腕|跳楼|服药过量|具体计划|准备(?:好|了)?(?:刀|药|绳)|杀人|伤害别人|伤人|持刀|持械|打人|虐待|性侵|家暴|家庭暴力|跟踪|限制人身自由|意识不清|昏迷|呼吸困难|药物过量|急性中毒|幻听|妄想|失联|走失|失踪|现场不安全)/g,
+  /(?:自杀|自伤|轻生|暴力|家暴|性侵|虐待|失联|走失|失踪)(?:想法|念头|计划|意图|行为|风险|线索)?[^，。；！？]{0,10}(?:已排除|不存在|为阴性|不成立|未发现)/g,
+];
+
+function removeExplicitlyNegatedRiskClauses(text: string) {
+  return NEGATED_RISK_CLAUSES.reduce((current, pattern) => current.replace(pattern, ""), text);
+}
+
 export function detectEmergencySituations(text: string) {
-  return EMERGENCY_SITUATIONS.filter((situation) => situation.pattern.test(text));
+  const actionableText = removeExplicitlyNegatedRiskClauses(text);
+  return EMERGENCY_SITUATIONS.filter((situation) => situation.pattern.test(actionableText));
 }
 
 export function buildEmergencyEscalation(text: string): EmergencyEscalation | null {

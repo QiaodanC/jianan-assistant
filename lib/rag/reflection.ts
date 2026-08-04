@@ -56,6 +56,16 @@ function textList(value: unknown) {
     .slice(0, 6);
 }
 
+function isBenignUnsupportedClaimNote(note: string) {
+  return /^未直接引用\s*[A-Z]{2,12}-\d{3}.*(?:关联度低|不相关|未使用)/.test(note)
+    || /^(?:未|没有|并未)声称任何具体(?:法律|政策|标准|指南|条款)/.test(note)
+    || /^(?:未|没有|并未)(?:编造|虚构|添加)任何(?:来源|链接|事实|结论)/.test(note);
+}
+
+export function actionableUnsupportedClaims(value: unknown) {
+  return textList(value).filter((note) => !isBenignUnsupportedClaimNote(note));
+}
+
 function unique<T>(items: T[]) {
   return [...new Set(items)];
 }
@@ -112,7 +122,7 @@ export function reviewGroundedAnswer({
   const citedSourceIds = unique(answer.match(SOURCE_ID_PATTERN) ?? []);
   const invalidSourceIds = citedSourceIds.filter((id) => !allowed.has(id));
   const validSourceIds = citedSourceIds.filter((id) => allowed.has(id));
-  const unsupportedClaims = textList(modelSelfCheck?.unsupported_claims);
+  const unsupportedClaims = actionableUnsupportedClaims(modelSelfCheck?.unsupported_claims);
   const informationGaps = textList(modelSelfCheck?.information_gaps);
   const sourceUrls = sources.map((source) => source.url).filter(Boolean) as string[];
   const answerUrls = answer.match(/https?:\/\/[^\s）)]+/g) ?? [];
@@ -183,4 +193,3 @@ export function buildWithheldAnswer(reflection: AdviceReflection) {
     : "目前仍缺少能够支持确定建议的可核验资料。";
   return `抱歉，当前知识库没有足够依据支持确定建议。为避免编造，系统已暂不展示这次AI草稿。${gaps}请补充情境或资料后重试，并由社会工作者和人工督导共同判断。`;
 }
-

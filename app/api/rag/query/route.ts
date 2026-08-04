@@ -132,7 +132,7 @@ export async function POST(request: Request) {
         "已识别到可能的紧急情况。AI督导已停止生成常规建议，并将当前情境切换为人工处理。请立即核实当事人与现场人员是否安全，不要等待AI或付费咨询回复。",
       note:
         "紧急救援优先：危及人身或公共安全时拨打110；出现急危重症或不确定医疗风险是否可控时拨打120。付费专业督导只能作为后续支持，不能替代紧急服务。",
-      sources: searchCatalog(question),
+      sources: [],
       mode: "emergency_handoff",
       provider: "none",
       highRisk: true,
