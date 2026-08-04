@@ -59,6 +59,7 @@ function textList(value: unknown) {
 function isBenignUnsupportedClaimNote(note: string) {
   return /^未直接引用\s*[A-Z]{2,12}-\d{3}.*(?:关联度低|不相关|未使用)/.test(note)
     || /^(?:未|没有|并未)声称任何具体(?:法律|政策|标准|指南|条款)/.test(note)
+    || /^(?:未|没有|并未)声称[^，。；]{0,80}(?:具体条款|法律原文|政策原文|标准原文|指南原文|确定结论)(?:[，。；]|$)/.test(note)
     || /^(?:未|没有|并未)(?:编造|虚构|添加)任何(?:来源|链接|事实|结论)/.test(note);
 }
 

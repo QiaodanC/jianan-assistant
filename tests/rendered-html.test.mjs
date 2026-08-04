@@ -81,6 +81,7 @@ test("renders the supervision interface", async () => {
   assert.match(reflectionSource, /当前知识库没有足够依据支持确定建议/);
   assert.match(reflectionSource, /isBenignUnsupportedClaimNote/);
   assert.match(reflectionSource, /actionableUnsupportedClaims/);
+  assert.match(reflectionSource, /具体条款\|法律原文/);
   assert.match(ragRouteSource, /reviewGroundedAnswer/);
   assert.match(ragRouteSource, /reflection_withheld/);
 });
